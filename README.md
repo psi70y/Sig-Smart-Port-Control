@@ -10,7 +10,7 @@ A custom Home Assistant integration that controls your Sigenergy system through 
 
 > **Formerly "Sigenergy Smart Port".** It was renamed in version 2.9.0 because it now does much more than control Smart Ports. Nothing changes for existing installs: it's the same HACS repository, and your devices, entity IDs and automations stay as they are.
 
-> **Sigenergy changed its login in mySigen 4.1 (from version 2.12.0).** The web app now signs each login inside your browser, which this integration can't do. New setups use a **refresh token** copied from a web app login instead of the password. Existing setups keep running, because they renew their session with a refresh token and never need the password login. See [The mySigen 4.1 login change](#the-mysigen-41-login-change).
+> **Setup is email and password again (from version 3.0.0).** mySigen 4.1 broke the password login that versions 2.12.x sent, so those versions needed a refresh token copied from the browser. Version 3.0.0 sends the login the way the mySigen app does, which still works, and finds your station by itself. A refresh token is still accepted as a fallback. Existing setups keep working with nothing to change. See [The mySigen 4.1 login change](#the-mysigen-41-login-change).
 
 > **Credit where it's due:** this is a fork of [CDSSBR/Sig-Smart-Port-Control](https://github.com/CDSSBR/Sig-Smart-Port-Control), which did the hard work of reverse-engineering the Sigen cloud auth and write endpoints in the first place. This fork adds read/sync, safer session handling, energy profile control, and a proper HACS + UI setup flow on top of that foundation.
 
@@ -77,15 +77,17 @@ Once installed, **all setup happens in the UI** — there's no `configuration.ya
 1. Go to **Settings → Devices & Services → Add Integration**, search for **"Sigenergy Cloud Control"**, and pick the device type: **Smart Port Load** or **AC EV Charger** (the charger steps are described in [AC EV Charger](#ac-ev-charger))
 2. For a Smart Port Load you'll be asked for:
    - **Username** — your mySigen account email
-   - **Refresh token** — copied from a mySigen web app login, see [Capturing your credentials](#capturing-your-credentials) below
-   - **Password** — leave blank. It only works for setups made before mySigen 4.1 (see [The mySigen 4.1 login change](#the-mysigen-41-login-change))
-   - **Station ID** — your 15-digit inverter station ID
+   - **Password** — your normal mySigen password
+   - **Refresh token** — leave blank. It's a fallback in case the password login stops working (see [Capturing a refresh token](#capturing-a-refresh-token))
+   - **Station ID** — leave blank and it's found for you after the login. Fill it in only if your account has more than one station (see [Finding your station ID](#finding-your-station-id))
    - **Region** — the Sigen cloud region your account lives in (`aus`, `apac`, `eu`, `cn`, `us`, or `custom` to enter an API base URL yourself in the Advanced step)
    - **Load Path** — leave as `1` unless you have multiple Smart Port loads (see [Multiple Devices](#multiple-devices) below)
    - **Name** — a friendly name for this device
    - **Poll interval** — how often (in seconds) HA checks the cloud for real state; defaults to `300` (5 minutes)
 3. An **Advanced** step follows with pre-filled defaults (API base URL, auth header, device ID, and how often the full Energy Profile list is auto-refreshed — default `30` days) — only change these if you know you need to.
-4. The wizard renews the session with your refresh token and checks the device status before finishing, so bad credentials are caught immediately with a clear error instead of a silently broken entity.
+4. The wizard logs in, looks up your station and checks the device status before finishing, so bad credentials are caught immediately with a clear error instead of a silently broken entity. If something's wrong, it goes back to the first page so you can fix it.
+
+**About your password.** mySigen doesn't send the password as typed: its apps encode it in a fixed way first. The integration does the same and stores only the encoded form. That form can be decoded, so treat your Home Assistant backups as private. If you'd rather not store your own password, share your system in the mySigen app with a second account (**View and Edit** access) and use that one.
 
 The poll interval and Energy Profile refresh interval can both be changed later at any time via **Settings → Devices & Services → Sigenergy Cloud Control → Configure → Connection settings**, without needing to remove and re-add the device. On the entry that owns the station's Energy Profile, Configure also has a **Price Spike Export** page.
 
@@ -95,11 +97,9 @@ By default the integration checks GitHub once a day for a newer release. If ther
 
 To turn it off, untick **Notify me about new versions** under **Configure → Connection settings**. If you have several entries, turning it off in any one of them turns it off for the whole integration.
 
-### Capturing your credentials
+### Capturing a refresh token
 
-Because this talks to private app endpoints, you copy a couple of values from your browser's network inspector instead of typing your normal login.
-
-**Refresh token**
+You only need this if the password login stops working, for example if Sigenergy changes its login again. A refresh token copied from a browser login still lets you set up the device.
 
 1. Open a **private/Incognito** browser window, open the developer tools (F12, or Cmd+Option+I on a Mac), and go to the **Network** tab
 2. Log in at `app-aus.sigencloud.com` (or your region's equivalent) as normal
@@ -109,11 +109,11 @@ Because this talks to private app endpoints, you copy a couple of values from yo
 
 Add the integration fairly soon after logging in, while the token is still fresh. If setup says it can't connect, log in again in a new private window and copy a fresh token.
 
-**Each device needs its own refresh token, from its own login.** If you add several devices (for example two Smart Port loads, or a Smart Port load and an AC charger), repeat the steps above in a new private window for each one. Two devices sharing one token would end each other's session at the first renewal.
+**Each device needs its own refresh token, from its own login.** If you set up several devices with refresh tokens (for example two Smart Port loads, or a Smart Port load and an AC charger), repeat the steps above in a new private window for each one. Two devices sharing one token would end each other's session at the first renewal.
 
-**Station ID**
+### Finding your station ID
 
-Filter the Network list for `stationId`. Your 15-digit station ID appears as a query parameter on several requests.
+Normally you don't need it: setup finds it after the login. If your account has more than one station and you want a different one, log in at `app-aus.sigencloud.com` (or your region's equivalent) with the browser's developer tools open on the **Network** tab, and filter the list for `stationId`. Your 15-digit station ID appears as a query parameter on several requests.
 
 The Advanced step's **auth header** and **device ID** are pre-filled with values that work. Leave them as they are.
 
@@ -123,29 +123,29 @@ The Advanced step's **auth header** and **device ID** are pre-filled with values
 
 - **Token + refresh token are persisted to disk**, tied to each device's config entry. A Home Assistant or Supervisor restart reuses the still-valid session instead of forcing a fresh login every time.
 - **Renewal uses the `refresh_token` grant**, the same mechanism Sigen's own mySigen web app uses to extend a session near its ~12-hour expiry, rather than a full username/password login.
-- **Since mySigen 4.1 the integration doesn't use the password login for new setups.** Setups made before 4.1 still have a password stored and would fall back to it if the refresh token were rejected, but that login no longer works (see below).
+- **The password login is the fallback only**, used when there's no valid refresh token, for example at setup or after a long time offline. It's sent the way the mySigen app sends it (see below).
 - **There's no explicit logout call.** Tokens are simply left to expire naturally rather than being proactively revoked.
 
 ### The mySigen 4.1 login change
 
-With mySigen 4.1, Sigenergy changed how the web app logs in. Each password login is now signed with a key that only exists in your browser. This integration can't produce that signature, and captured values can't be reused, so Sigenergy rejects the password login the integration used to send. A new setup with a password fails at the login check with "Couldn't log in or read status".
+With mySigen 4.1, Sigenergy changed how the web app logs in, and the password login that versions up to 2.13.x sent (modelled on the web app) was rejected from then on. Versions 2.12.0 to 2.13.x worked around it with a refresh token copied from a browser login.
 
-Renewing a session with a refresh token still works without the new signed fields, so the integration now starts from a refresh token copied from a browser login (see [Capturing your credentials](#capturing-your-credentials)). There's no two-factor code step in the login so far.
+The mySigen app's own, simpler form of the login still works, and from version 3.0.0 the integration sends that. So setup is back to email and password, and a setup made before 4.1 can log in again by itself if its refresh token is ever rejected. A refresh token is still accepted at setup, as a fallback (see [Capturing a refresh token](#capturing-a-refresh-token)). There's no two-factor code step in the login so far.
 
-**If you set up the integration before 4.1, you don't need to do anything.** Your setup renews its session with a refresh token roughly every 12 hours and never needs the password login.
+**Existing setups don't need to do anything.** They renew their session with a refresh token roughly every 12 hours and rarely need the password login.
 
 ### If your setup gets logged out
 
 A session can still end. For example, the refresh token can be rejected after Home Assistant has been offline for a long time. When that happens, the device's entities become unavailable and the log shows one of these errors:
 
-- `Sigenergy Cloud Control: refresh token was rejected and no password is set` (setups made with a refresh token)
-- `Sigen auth failed or rejected` (setups made before 4.1, now that the password fallback fails)
+- `Sigenergy Cloud Control: refresh token was rejected and no password is set` (setups made with only a refresh token)
+- `Sigen password login rejected` (the password is wrong or was changed, or Sigenergy changed its login again)
 
 There's no "sign in again" prompt yet. To reconnect:
 
 1. Note your settings under **Configure** (poll interval, Price Spike Export, Off-Grid Control) and your Instant Manual Control duration and power limit, because deleting the device clears them
 2. **Settings → Devices & Services → Sigenergy Cloud Control**, open the device's **⋮** menu and choose **Delete**
-3. Add it again with a fresh refresh token (see [Capturing your credentials](#capturing-your-credentials)), using the **same name** as before so the entity IDs and your automations stay the same
+3. Add it again with your email and password (or a fresh refresh token, see [Capturing a refresh token](#capturing-a-refresh-token)), using the **same name** as before so the entity IDs and your automations stay the same
 4. Set those settings again
 
 ### Reporting problems
@@ -471,9 +471,9 @@ If you have a Sigenergy AC EV Charger on the same station, it can be added as it
 
 1. **Settings → Devices & Services → Add Integration → "Sigenergy Cloud Control" → AC EV Charger**
 2. Enter:
-   - **Username** and **Refresh token** — as for a Smart Port load (see [Capturing your credentials](#capturing-your-credentials)). The charger needs **its own refresh token, from a separate login**, not the one your Smart Port load used
-   - **Password** — leave blank (see [The mySigen 4.1 login change](#the-mysigen-41-login-change))
-   - **Station ID** and **Region** — as for a Smart Port load
+   - **Username** and **Password** — as for a Smart Port load. Leave both blank to reuse the ones from a Smart Port load you've already added
+   - **Refresh token** — leave blank; it's the fallback. If you do use one, the charger needs **its own refresh token, from a separate login**, not the one your Smart Port load used
+   - **Station ID** and **Region** — as for a Smart Port load (leave the station ID blank to have it found for you)
    - **Charger Serial Number** — shown in the mySigen app on the charger's Device Info screen
    - **Name** and **Poll interval**
 3. The **Advanced** step (API base URL, auth header, device ID, Energy Profile list refresh interval) works the same as for a Smart Port load.
@@ -526,7 +526,7 @@ Many Sigenergy owners also run a local Modbus integration, such as [Sigenergy ES
 
 ## Multiple Devices
 
-If your Sigen setup has more than one Smart Port load (e.g. a hot water heater *and* a pool pump), **add the integration again** via Settings → Devices & Services → Add Integration, with a different **Load Path** for each device. Each device needs its own refresh token, copied from its own login in a new private window (see [Capturing your credentials](#capturing-your-credentials)). Each one becomes its own Device with its own switch + mode selector.
+If your Sigen setup has more than one Smart Port load (e.g. a hot water heater *and* a pool pump), **add the integration again** via Settings → Devices & Services → Add Integration, with a different **Load Path** for each device, and the same email and password. (If you use refresh tokens instead, each device needs its own, copied from its own login in a new private window; see [Capturing a refresh token](#capturing-a-refresh-token).) Each one becomes its own Device with its own switch + mode selector.
 
 Finding the correct `load_path` for a second device requires digging through the network tab the same way as above — there's no automatic device-listing/discovery.
 
