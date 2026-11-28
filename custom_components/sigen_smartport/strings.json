@@ -10,20 +10,21 @@
       },
       "smart_port": {
         "title": "Connect to Sigen Cloud",
-        "description": "Enter your mySigen account email, your station ID and region, and a refresh token copied from a mySigen web app login. Since mySigen 4.1, a new setup needs the refresh token: the password login no longer works for new setups. See [Capturing your credentials](https://github.com/psi70y/Sig-Smart-Port-Control#capturing-your-credentials) in the README for how to find these.",
+        "description": "Enter your mySigen email and password and pick your region. The station is found automatically. If the password login ever stops working, use a refresh token instead (see [Capturing a refresh token](https://github.com/psi70y/Sig-Smart-Port-Control#capturing-a-refresh-token)).",
         "data": {
           "username": "Username (email)",
-          "password": "Password (captured login string, optional)",
-          "refresh_token": "Refresh token",
-          "station_id": "Station ID",
+          "password": "Password",
+          "refresh_token": "Refresh token (optional fallback)",
+          "station_id": "Station ID (optional)",
           "region": "Region",
           "load_path": "Load Path (leave as 1 unless you have multiple Smart Port loads)",
           "name": "Name for this device",
           "scan_interval": "Poll interval (seconds)"
         },
         "data_description": {
-          "password": "Only works for setups made before mySigen 4.1. Leave blank if you're using a refresh token.",
-          "refresh_token": "The refresh_token value from the response to the web app's login request. Copy it into HA, then close that browser window without logging out."
+          "password": "Your mySigen password, as you type it in the app. It's stored in Home Assistant in the encoded form mySigen expects, which can be decoded, so keep your HA backups private.",
+          "refresh_token": "Optional fallback, only needed if the password login stops working. The refresh_token value from the response to the web app's login request; copy it into HA, then close that browser window without logging out.",
+          "station_id": "Leave blank to look it up after logging in. Fill it in only if your account has more than one station."
         }
       },
       "smart_port_advanced": {
@@ -38,20 +39,21 @@
       },
       "ac_charger": {
         "title": "Connect your AC Charger to Sigen Cloud",
-        "description": "Enter your mySigen account email, your station ID and region, the charger's serial number (shown on the charger screen in the app, e.g. under Device Info), and a refresh token copied from a mySigen web app login (see [Capturing your credentials](https://github.com/psi70y/Sig-Smart-Port-Control#capturing-your-credentials)). Each device needs its own refresh token, from its own login, so don't reuse the one from your Smart Port load.",
+        "description": "Enter the charger's serial number (shown on the charger screen in the app, e.g. under Device Info) and pick your region. Leave email and password blank to reuse the ones from a Smart Port load you've already added. The station is found automatically. A refresh token is the fallback if the password login stops working; each device needs its own, from its own login.",
         "data": {
           "username": "Username (email)",
-          "password": "Password (captured login string, optional)",
-          "refresh_token": "Refresh token",
-          "station_id": "Station ID",
+          "password": "Password",
+          "refresh_token": "Refresh token (optional fallback)",
+          "station_id": "Station ID (optional)",
           "region": "Region",
           "charger_sn": "Charger Serial Number",
           "name": "Name for this device",
           "scan_interval": "Poll interval (seconds)"
         },
         "data_description": {
-          "password": "Only works for setups made before mySigen 4.1. Leave blank if you're using a refresh token.",
-          "refresh_token": "The refresh_token value from the response to the web app's login request. Copy it into HA, then close that browser window without logging out."
+          "password": "Your mySigen password, as you type it in the app. It's stored in Home Assistant in the encoded form mySigen expects, which can be decoded, so keep your HA backups private.",
+          "refresh_token": "Optional fallback, only needed if the password login stops working. The refresh_token value from the response to the web app's login request; copy it into HA, then close that browser window without logging out.",
+          "station_id": "Leave blank to look it up after logging in. Fill it in only if your account has more than one station."
         }
       },
       "ac_charger_advanced": {
@@ -66,9 +68,10 @@
       }
     },
     "error": {
-      "cannot_connect": "Couldn't log in or read status. Double-check your refresh token (or password), station ID, region, and (for chargers) the serial number. A refresh token can only be used while it's still valid, so copy a fresh one if in doubt.",
-      "missing_credentials": "Enter a refresh token, copied from its own mySigen web app login.",
-      "missing_password_or_token": "Enter a refresh token or a password."
+      "cannot_connect": "Couldn't log in or read status. Double-check your email, password, region and (for chargers) the serial number. If you used a refresh token, it can only be used while it's still valid, so copy a fresh one if in doubt.",
+      "missing_credentials": "Enter your email and password (or a refresh token). They can only be left blank once a Smart Port load with a password has been added.",
+      "missing_password_or_token": "Enter your password (or a refresh token).",
+      "station_not_found": "Logged in, but couldn't look up your station. Enter the station ID by hand (see the README for where to find it)."
     },
     "abort": {
       "already_configured": "This device is already set up."

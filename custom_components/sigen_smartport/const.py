@@ -26,9 +26,9 @@ CONF_BASE_URL = "base_url"
 CONF_REGION = "region"
 CONF_AUTH_HEADER = "auth_header"
 CONF_USER_DEVICE_ID = "user_device_id"
-# Refresh token copied from a mySigen web login. Since app 4.1 the password
-# login is device-signed and can't be sent by us, but the refresh grant
-# still works, so this lets new users set up without a password login.
+# Refresh token copied from a mySigen web login. The fallback way in: the
+# password login (sent the way the app sends it) is the normal one, but if
+# Sigen ever changes that again, a refresh token still lets users set up.
 CONF_REFRESH_TOKEN = "refresh_token"
 CONF_SCAN_INTERVAL = "scan_interval"
 CONF_PROFILE_REFRESH_DAYS = "profile_refresh_days"

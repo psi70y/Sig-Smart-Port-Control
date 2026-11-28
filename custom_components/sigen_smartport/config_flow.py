@@ -17,6 +17,8 @@ from homeassistant.helpers.selector import (
     EntitySelector,
     EntitySelectorConfig,
     TextSelector,
+    TextSelectorConfig,
+    TextSelectorType,
 )
 
 # ConfigFlowResult arrived in HA 2024.4; older versions only have FlowResult.
@@ -62,19 +64,23 @@ from .const import (
     REGION_CHOICES,
     CUSTOM_REGION,
 )
-from .sigen_api import SigenSmartLoadClient, SigenAcChargerClient
+from .sigen_api import SigenSmartLoadClient, SigenAcChargerClient, encode_password
 
 _LOGGER = logging.getLogger(__name__)
 
 # --------------------------------------------------------------- Smart Port
-# Password or refresh token: at least one is needed. Since mySigen 4.1 the
-# password login no longer works for new setups, so the refresh token is
-# the way in for most people now.
+# The password is the real mySigen password, typed in a masked field. It's
+# encoded (encode_password) before anything is stored, so new entries store
+# the same value as entries made before mySigen 4.1. A refresh token copied
+# from a web login is the fallback, in case Sigen changes the login again.
+# Station ID may be left blank: setup then looks it up after logging in.
+_PASSWORD_SELECTOR = TextSelector(TextSelectorConfig(type=TextSelectorType.PASSWORD))
+
 STEP_SMART_PORT_SCHEMA = vol.Schema({
     vol.Required(CONF_USERNAME): str,
-    vol.Optional(CONF_PASSWORD): str,
+    vol.Optional(CONF_PASSWORD): _PASSWORD_SELECTOR,
     vol.Optional(CONF_REFRESH_TOKEN): str,
-    vol.Required(CONF_STATION_ID): str,
+    vol.Optional(CONF_STATION_ID): str,
     vol.Optional(CONF_REGION, default=DEFAULT_REGION): vol.In(REGION_CHOICES),
     vol.Optional(CONF_LOAD_PATH, default=DEFAULT_LOAD_PATH): str,
     vol.Optional(CONF_NAME, default="Sigen Smart Load"): str,
@@ -96,15 +102,15 @@ STEP_SMART_PORT_ADVANCED_SCHEMA = vol.Schema({
 })
 
 # ---------------------------------------------------------------- AC Charger
-# Username/password may be left blank when a Smart Port entry for the same
+# Email/password may be left blank when a Smart Port entry for the same
 # station already exists - its stored credentials are reused (see
-# _credentials_from_existing_entry), so they don't have to be captured twice.
+# _credentials_from_existing_entry), so they don't have to be typed twice.
 # A refresh token can't be shared that way: each entry needs its own.
 STEP_AC_CHARGER_SCHEMA = vol.Schema({
     vol.Optional(CONF_USERNAME): str,
-    vol.Optional(CONF_PASSWORD): str,
+    vol.Optional(CONF_PASSWORD): _PASSWORD_SELECTOR,
     vol.Optional(CONF_REFRESH_TOKEN): str,
-    vol.Required(CONF_STATION_ID): str,
+    vol.Optional(CONF_STATION_ID): str,
     vol.Optional(CONF_REGION, default=DEFAULT_REGION): vol.In(REGION_CHOICES),
     vol.Required(CONF_CHARGER_SN): str,
     vol.Optional(CONF_NAME, default="Sigen AC Charger"): str,
@@ -122,6 +128,9 @@ STEP_AC_CHARGER_ADVANCED_SCHEMA = vol.Schema({
         vol.All(vol.Coerce(int), vol.Range(min=MIN_PROFILE_REFRESH_DAYS)),
 })
 
+# Never shown back in a form after an error.
+_SECRET_KEYS = (CONF_PASSWORD, CONF_REFRESH_TOKEN)
+
 
 def _resolve_base_url(data: dict) -> dict:
     """Overwrite base_url with the selected region's real endpoint, unless
@@ -134,14 +143,22 @@ def _resolve_base_url(data: dict) -> dict:
 
 
 def _clean_credentials(user_input: dict) -> None:
-    """Make sure every credential key exists (blank if not given), and strip
-    the stray spaces or line breaks that come with a pasted token."""
-    for key in (CONF_USERNAME, CONF_PASSWORD, CONF_REFRESH_TOKEN):
+    """Make sure every credential key exists (blank if not given), strip the
+    stray spaces or line breaks that come with pasted values, and encode a
+    typed password. The password itself isn't stripped: spaces can be part
+    of a real password."""
+    for key in (CONF_USERNAME, CONF_REFRESH_TOKEN, CONF_STATION_ID):
         user_input[key] = (user_input.get(key) or "").strip()
+    password = user_input.get(CONF_PASSWORD) or ""
+    user_input[CONF_PASSWORD] = encode_password(password) if password else ""
 
 
 class CannotConnect(HomeAssistantError):
     """Raised when we can't reach or authenticate against the Sigen cloud."""
+
+
+class StationNotFound(HomeAssistantError):
+    """Logged in, but the station couldn't be looked up."""
 
 
 def _seed_refresh_token(client, data: dict) -> None:
@@ -151,13 +168,35 @@ def _seed_refresh_token(client, data: dict) -> None:
         client.restore_cached_token(None, None, data[CONF_REFRESH_TOKEN])
 
 
-async def _validate_smart_port_login(hass: HomeAssistant, data: dict) -> str | None:
-    """Attempt a real login + one status read to confirm the credentials work.
+def _login_and_check(client, discover_station: bool) -> tuple[str, str | None]:
+    """Log in, find the station if needed, then do one status read.
+    Runs in the executor (the client uses blocking requests)."""
+    if not client.login():
+        raise CannotConnect
+    if discover_station and not client.discover_station():
+        raise StationNotFound
+    if not client.refresh():
+        raise CannotConnect
+    return client.station_id, client.refresh_token
 
-    Returns the refresh token the check ended up with. Using a refresh token
-    can hand back a new one, so the entry must keep this one, not the pasted one.
+
+async def _validate_login(hass: HomeAssistant, client, data: dict) -> None:
+    """Confirm the credentials work, and fill in what the check learned.
+
+    Sets the station ID (looked up when left blank) and the refresh token.
+    Using a refresh token can hand back a new one, so the entry must keep
+    the one the check ended up with, not the pasted one.
     """
-    client = SigenSmartLoadClient(
+    _seed_refresh_token(client, data)
+    station_id, refresh_token = await hass.async_add_executor_job(
+        _login_and_check, client, not data[CONF_STATION_ID]
+    )
+    data[CONF_STATION_ID] = station_id
+    data[CONF_REFRESH_TOKEN] = refresh_token
+
+
+def _smart_port_client(data: dict) -> SigenSmartLoadClient:
+    return SigenSmartLoadClient(
         data[CONF_USERNAME],
         data[CONF_PASSWORD],
         data[CONF_STATION_ID],
@@ -166,17 +205,10 @@ async def _validate_smart_port_login(hass: HomeAssistant, data: dict) -> str | N
         data[CONF_AUTH_HEADER],
         data[CONF_USER_DEVICE_ID],
     )
-    _seed_refresh_token(client, data)
-    ok = await hass.async_add_executor_job(client.refresh)
-    if not ok:
-        raise CannotConnect
-    return client.refresh_token
 
 
-async def _validate_ac_charger_login(hass: HomeAssistant, data: dict) -> str | None:
-    """Attempt a real login + one status read to confirm the credentials work.
-    Returns the latest refresh token, as for _validate_smart_port_login."""
-    client = SigenAcChargerClient(
+def _ac_charger_client(data: dict) -> SigenAcChargerClient:
+    return SigenAcChargerClient(
         data[CONF_USERNAME],
         data[CONF_PASSWORD],
         data[CONF_STATION_ID],
@@ -185,11 +217,6 @@ async def _validate_ac_charger_login(hass: HomeAssistant, data: dict) -> str | N
         data[CONF_AUTH_HEADER],
         data[CONF_USER_DEVICE_ID],
     )
-    _seed_refresh_token(client, data)
-    ok = await hass.async_add_executor_job(client.refresh)
-    if not ok:
-        raise CannotConnect
-    return client.refresh_token
 
 
 class SigenSmartPortConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
@@ -199,6 +226,7 @@ class SigenSmartPortConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
 
     def __init__(self) -> None:
         self._user_input: dict = {}
+        self._advanced_input: dict = {}
 
     async def async_step_user(self, user_input: dict | None = None) -> ConfigFlowResult:
         """First step: choose which kind of device to add."""
@@ -207,6 +235,40 @@ class SigenSmartPortConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             menu_options=["smart_port", "ac_charger"],
         )
 
+    def _show_first_step(self, step_id: str, schema, errors: dict) -> ConfigFlowResult:
+        """Show a first step, keeping what was typed except the secrets."""
+        suggested = {k: v for k, v in self._user_input.items() if k not in _SECRET_KEYS}
+        return self.async_show_form(
+            step_id=step_id,
+            data_schema=self.add_suggested_values_to_schema(schema, suggested),
+            errors=errors,
+        )
+
+    def _show_advanced_step(self, step_id: str, schema) -> ConfigFlowResult:
+        """Show an advanced step, keeping what was entered there last time."""
+        return self.async_show_form(
+            step_id=step_id,
+            data_schema=self.add_suggested_values_to_schema(schema, self._advanced_input),
+        )
+
+    async def _async_finish(self, data: dict, client, unique_id_for, step_id: str, schema):
+        """Check the login, then create the entry, or go back to the first
+        step with the reason - that's where the fix (password, station ID,
+        refresh token) is typed."""
+        try:
+            await _validate_login(self.hass, client, data)
+        except StationNotFound:
+            return self._show_first_step(step_id, schema, {"base": "station_not_found"})
+        except CannotConnect:
+            return self._show_first_step(step_id, schema, {"base": "cannot_connect"})
+
+        # Checked after the login, because the station ID may only be known
+        # now. One entry per physical device; a second load or charger on
+        # the same station is a normal "Add device".
+        await self.async_set_unique_id(unique_id_for(data))
+        self._abort_if_unique_id_configured()
+        return self.async_create_entry(title=data[CONF_NAME], data=data)
+
     # --------------------------------------------------------- Smart Port
     async def async_step_smart_port(self, user_input: dict | None = None) -> ConfigFlowResult:
         errors: dict[str, str] = {}
@@ -214,51 +276,40 @@ class SigenSmartPortConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         if user_input is not None:
             user_input = dict(user_input)
             _clean_credentials(user_input)
+            self._user_input = user_input
             if not user_input[CONF_PASSWORD] and not user_input[CONF_REFRESH_TOKEN]:
                 errors["base"] = "missing_password_or_token"
             else:
-                self._user_input = user_input
                 self._user_input[CONF_DEVICE_KIND] = DEVICE_KIND_SMART_PORT
-                return await self.async_step_smart_port_advanced()
+                return self._show_advanced_step("smart_port_advanced", STEP_SMART_PORT_ADVANCED_SCHEMA)
 
-        return self.async_show_form(
-            step_id="smart_port", data_schema=STEP_SMART_PORT_SCHEMA, errors=errors
-        )
+        return self._show_first_step("smart_port", STEP_SMART_PORT_SCHEMA, errors)
 
     async def async_step_smart_port_advanced(self, user_input: dict | None = None) -> ConfigFlowResult:
-        errors: dict[str, str] = {}
+        if user_input is None:
+            return self._show_advanced_step("smart_port_advanced", STEP_SMART_PORT_ADVANCED_SCHEMA)
 
-        if user_input is not None:
-            data = {**self._user_input, **user_input}
-            data = _resolve_base_url(data)
-
-            # One entry per station_id + load_path, so re-adding the same
-            # physical Smart Port load is blocked, but adding a second load
-            # on the same station (e.g. hot water heater + pool pump) is a
-            # normal "Add another device" flow using the same integration.
-            unique_id = f"{data[CONF_STATION_ID]}_{data[CONF_LOAD_PATH]}"
-            await self.async_set_unique_id(unique_id)
-            self._abort_if_unique_id_configured()
-
-            try:
-                data[CONF_REFRESH_TOKEN] = await _validate_smart_port_login(self.hass, data)
-            except CannotConnect:
-                errors["base"] = "cannot_connect"
-            else:
-                return self.async_create_entry(title=data[CONF_NAME], data=data)
-
-        return self.async_show_form(
-            step_id="smart_port_advanced", data_schema=STEP_SMART_PORT_ADVANCED_SCHEMA, errors=errors
+        self._advanced_input = dict(user_input)
+        data = _resolve_base_url({**self._user_input, **user_input})
+        return await self._async_finish(
+            data,
+            _smart_port_client(data),
+            lambda d: f"{d[CONF_STATION_ID]}_{d[CONF_LOAD_PATH]}",
+            "smart_port",
+            STEP_SMART_PORT_SCHEMA,
         )
 
     # --------------------------------------------------------- AC Charger
     def _credentials_from_existing_entry(self, station_id: str) -> dict | None:
-        """Username/password from an existing entry on the same station, so an
-        AC charger can be added without re-capturing the encoded password."""
+        """Email/password from an existing entry, so an AC charger can be
+        added without typing them again. With a station ID, only an entry
+        on that station counts; without one, the first entry with a
+        password is used (its station is then looked up as usual)."""
         for entry in self._async_current_entries(include_ignore=False):
             data = entry.data
-            if (str(data.get(CONF_STATION_ID)) == str(station_id)
-                    and data.get(CONF_USERNAME) and data.get(CONF_PASSWORD)):
+            if station_id and str(data.get(CONF_STATION_ID)) != str(station_id):
+                continue
+            if data.get(CONF_USERNAME) and data.get(CONF_PASSWORD):
                 return {CONF_USERNAME: data[CONF_USERNAME], CONF_PASSWORD: data[CONF_PASSWORD]}
         return None
 
@@ -270,44 +321,33 @@ class SigenSmartPortConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             _clean_credentials(user_input)
             if not user_input[CONF_REFRESH_TOKEN] and (
                     not user_input[CONF_USERNAME] or not user_input[CONF_PASSWORD]):
+                # The stored password is already encoded, so it's used as is.
                 existing = self._credentials_from_existing_entry(user_input[CONF_STATION_ID])
                 if existing:
                     user_input.update(existing)
                 else:
                     errors["base"] = "missing_credentials"
+            self._user_input = user_input
             if not errors:
-                self._user_input = user_input
                 self._user_input[CONF_DEVICE_KIND] = DEVICE_KIND_AC_CHARGER
-                return await self.async_step_ac_charger_advanced()
+                return self._show_advanced_step("ac_charger_advanced", STEP_AC_CHARGER_ADVANCED_SCHEMA)
 
-        return self.async_show_form(
-            step_id="ac_charger", data_schema=STEP_AC_CHARGER_SCHEMA, errors=errors
-        )
+        return self._show_first_step("ac_charger", STEP_AC_CHARGER_SCHEMA, errors)
 
     async def async_step_ac_charger_advanced(self, user_input: dict | None = None) -> ConfigFlowResult:
-        errors: dict[str, str] = {}
+        if user_input is None:
+            return self._show_advanced_step("ac_charger_advanced", STEP_AC_CHARGER_ADVANCED_SCHEMA)
 
-        if user_input is not None:
-            data = {**self._user_input, **user_input}
-            data = _resolve_base_url(data)
-
-            # Separate unique_id namespace (ac_ prefix) from Smart Port
-            # loads, keyed by charger serial rather than load_path - an AC
-            # charger and a Smart Port load on the same station are always
-            # distinct entries even if someone reused a matching identifier.
-            unique_id = f"ac_{data[CONF_STATION_ID]}_{data[CONF_CHARGER_SN]}"
-            await self.async_set_unique_id(unique_id)
-            self._abort_if_unique_id_configured()
-
-            try:
-                data[CONF_REFRESH_TOKEN] = await _validate_ac_charger_login(self.hass, data)
-            except CannotConnect:
-                errors["base"] = "cannot_connect"
-            else:
-                return self.async_create_entry(title=data[CONF_NAME], data=data)
-
-        return self.async_show_form(
-            step_id="ac_charger_advanced", data_schema=STEP_AC_CHARGER_ADVANCED_SCHEMA, errors=errors
+        self._advanced_input = dict(user_input)
+        data = _resolve_base_url({**self._user_input, **user_input})
+        # Separate unique_id namespace (ac_ prefix) from Smart Port loads,
+        # keyed by charger serial rather than load_path.
+        return await self._async_finish(
+            data,
+            _ac_charger_client(data),
+            lambda d: f"ac_{d[CONF_STATION_ID]}_{d[CONF_CHARGER_SN]}",
+            "ac_charger",
+            STEP_AC_CHARGER_SCHEMA,
         )
 
     @staticmethod

@@ -24,14 +24,31 @@ client instance with its own token cache, so a restart or a token refresh
 on one entry never affects another.
 """
 
+import base64
 import logging
 import threading
 import time
 from datetime import datetime
 
 import requests
+from cryptography.hazmat.primitives import padding
+from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 
 _LOGGER = logging.getLogger(__name__)
+
+# mySigen doesn't send the password as typed: its apps encrypt it with
+# AES-128-CBC under a fixed key that doubles as the IV, then base64 it.
+# Checked against a captured web app login on 2026-11-28 (exact match).
+# This hides nothing (the key is public), it's only the format Sigen expects.
+_PASSWORD_KEY = b"sigensigensigenp"
+
+
+def encode_password(password: str) -> str:
+    """Turn a typed mySigen password into the form the login expects."""
+    padder = padding.PKCS7(algorithms.AES.block_size).padder()
+    padded = padder.update(password.encode("utf-8")) + padder.finalize()
+    encryptor = Cipher(algorithms.AES(_PASSWORD_KEY), modes.CBC(_PASSWORD_KEY)).encryptor()
+    return base64.b64encode(encryptor.update(padded) + encryptor.finalize()).decode("ascii")
 
 # Fallback cache TTL if the login response ever omits expires_in.
 # Sigen's actual tokens run ~12h (expires_in: 43199 observed) - we normally
@@ -267,6 +284,43 @@ class _SigenBaseClient:
         if force or self._token is None or time.time() >= self._token_expiry:
             return self._fetch_token()
         return self._token
+
+    def login(self) -> bool:
+        """Make sure there's a valid session (refresh first, password second).
+        Used by setup to tell a failed login apart from a failed read."""
+        return self._get_token() is not None
+
+    # ------------------------------------------------------------- station
+    def discover_station(self):
+        """Look up the account's station and use it from now on.
+
+        Reads the same station summary the app loads after login. Returns
+        the station ID as a string, or None if it can't be read.
+        """
+        url = f"{self._base_url}/device/owner/station/home"
+        res = self._request("GET", url)
+        if res is None or res.status_code != 200:
+            _LOGGER.error("Sigen station lookup failed: %s", res.text if res else "no response")
+            return None
+        try:
+            body = res.json()
+        except ValueError:
+            _LOGGER.error("Sigen station lookup returned non-JSON: %s", res.text)
+            return None
+        data = body.get("data") if body.get("code") == 0 else None
+        station_id = data.get("stationId") if isinstance(data, dict) else None
+        if not station_id:
+            _LOGGER.error("Sigen station lookup found no station (code %s)", body.get("code"))
+            return None
+        count = data.get("stationCount")
+        if isinstance(count, int) and count > 1:
+            _LOGGER.warning(
+                "Sigenergy Cloud Control: this account has %s stations; using the one the "
+                "mySigen app opens first. Enter the station ID by hand to pick another.",
+                count,
+            )
+        self._station_id = str(station_id)
+        return self._station_id
 
     def _headers(self, token):
         return {
