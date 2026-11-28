@@ -203,7 +203,15 @@ class _SigenBaseClient:
         return None
 
     def _password_login(self):
-        """Full password-grant login - fallback path only, see module docstring."""
+        """Full password-grant login - fallback path only, see module docstring.
+
+        Sent the way the mySigen app does it: just the three form fields and
+        the Basic client header. Since mySigen 4.1 the web app's version of
+        this request (with its origin/sg-* headers, scope and userDeviceId)
+        is rejected, but this minimal form is still accepted (tested
+        2026-11-28). The password is Sigen's encoded form of it, as the web
+        app sends it.
+        """
         if not self._password:
             # Entry was set up with a refresh token only, so there's nothing
             # to fall back to.
@@ -217,14 +225,14 @@ class _SigenBaseClient:
 
         token_url = f"{self._base_url}/auth/oauth/token"
         payload = {
-            "scope": "server",
-            "grant_type": "password",
-            "userDeviceId": self._user_device_id,
             "username": self._username,
             "password": self._password,
+            "grant_type": "password",
         }
         try:
-            response = requests.post(token_url, data=payload, headers=self._auth_headers(), timeout=10)
+            response = requests.post(
+                token_url, data=payload, headers={"Authorization": self._auth_header}, timeout=10
+            )
             if response.status_code == 200:
                 body = response.json()
                 if body.get("code") == 0:
@@ -237,9 +245,10 @@ class _SigenBaseClient:
                         )
                         return token
             _LOGGER.error(
-                "Sigen auth failed or rejected: %s - since mySigen 4.1 the password login no longer "
-                "works; delete this device and add it again with a refresh token "
+                "Sigen password login rejected (HTTP %s): %s - check the email and password, "
+                "or set the device up again with a refresh token "
                 "(see 'If your setup gets logged out' in the README)",
+                response.status_code,
                 response.text,
             )
         except Exception as e:  # noqa: BLE001
