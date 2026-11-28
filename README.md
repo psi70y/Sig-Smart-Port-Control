@@ -81,11 +81,10 @@ Once installed, **all setup happens in the UI** — there's no `configuration.ya
    - **Refresh token** — leave blank. It's a fallback in case the password login stops working (see [Capturing a refresh token](#capturing-a-refresh-token))
    - **Station ID** — leave blank and it's found for you after the login. Fill it in only if your account has more than one station (see [Finding your station ID](#finding-your-station-id))
    - **Region** — the Sigen cloud region your account lives in (`aus`, `apac`, `eu`, `cn`, `us`, or `custom` to enter an API base URL yourself in the Advanced step)
-   - **Load Path** — leave as `1` unless you have multiple Smart Port loads (see [Multiple Devices](#multiple-devices) below)
-   - **Name** — a friendly name for this device
    - **Poll interval** — how often (in seconds) HA checks the cloud for real state; defaults to `300` (5 minutes)
 3. An **Advanced** step follows with pre-filled defaults (API base URL, auth header, device ID, and how often the full Energy Profile list is auto-refreshed — default `30` days) — only change these if you know you need to.
-4. The wizard logs in, looks up your station and checks the device status before finishing, so bad credentials are caught immediately with a clear error instead of a silently broken entity. If something's wrong, it goes back to the first page so you can fix it.
+4. The wizard logs in, looks up your station and lists its Smart Port loads. On the **Choose your Smart Port load** page, pick the load (for example "Hot Water (port 1)"); loads you've already added aren't listed, and if they're all added, setup stops and says so. **Name** is optional: left blank, the device gets the load's name from the mySigen app. If the list can't be read, you type the load path instead (`1` for the first load, `2` for the second, and so on).
+5. The wizard checks the load's status before finishing, so bad credentials are caught immediately with a clear error instead of a silently broken entity. If the login fails, it goes back to the first page so you can fix it; if the load can't be read, it stays on the load page.
 
 **About your password.** mySigen doesn't send the password as typed: its apps encode it in a fixed way first. The integration does the same and stores only the encoded form. That form can be decoded, so treat your Home Assistant backups as private. If you'd rather not store your own password, share your system in the mySigen app with a second account (**View and Edit** access) and use that one.
 
@@ -474,9 +473,9 @@ If you have a Sigenergy AC EV Charger on the same station, it can be added as it
    - **Username** and **Password** — as for a Smart Port load. Leave both blank to reuse the ones from a Smart Port load you've already added
    - **Refresh token** — leave blank; it's the fallback. If you do use one, the charger needs **its own refresh token, from a separate login**, not the one your Smart Port load used
    - **Station ID** and **Region** — as for a Smart Port load (leave the station ID blank to have it found for you)
-   - **Charger Serial Number** — shown in the mySigen app on the charger's Device Info screen
-   - **Name** and **Poll interval**
+   - **Poll interval**
 3. The **Advanced** step (API base URL, auth header, device ID, Energy Profile list refresh interval) works the same as for a Smart Port load.
+4. On the **Choose your AC Charger** page, pick the charger or type its **serial number** (shown in the mySigen app on the charger's Device Info screen). Chargers are suggested only when the station was looked up automatically. **Name** is optional and defaults to "Sigen AC Charger".
 
 A charger-only setup also gets the station's **Energy Profile** select and **Refresh Energy Profiles** button (see [Energy Profile](#energy-profile)). If you already have a Smart Port entry on the same station, the charger doesn't add a second one.
 
@@ -526,9 +525,9 @@ Many Sigenergy owners also run a local Modbus integration, such as [Sigenergy ES
 
 ## Multiple Devices
 
-If your Sigen setup has more than one Smart Port load (e.g. a hot water heater *and* a pool pump), **add the integration again** via Settings → Devices & Services → Add Integration, with a different **Load Path** for each device, and the same email and password. (If you use refresh tokens instead, each device needs its own, copied from its own login in a new private window; see [Capturing a refresh token](#capturing-a-refresh-token).) Each one becomes its own Device with its own switch + mode selector.
+If your Sigen setup has more than one Smart Port load (e.g. a hot water heater *and* a pool pump), **add the integration again** via Settings → Devices & Services → Add Integration, with the same email and password, and pick the next load on the **Choose your Smart Port load** page. (If you use refresh tokens instead, each device needs its own, copied from its own login in a new private window; see [Capturing a refresh token](#capturing-a-refresh-token).) Each one becomes its own Device with its own switch + mode selector.
 
-Finding the correct `load_path` for a second device requires digging through the network tab the same way as above — there's no automatic device-listing/discovery.
+The list shows the loads the mySigen app can switch on the station's own Smart Ports. Loads on other devices, such as a Shelly relay, aren't listed.
 
 ---
 
