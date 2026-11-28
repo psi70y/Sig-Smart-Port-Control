@@ -120,6 +120,9 @@ class _SigenBaseClient:
         self.grid_status = None            # onOffGridStatus: 0 on-grid, 1 reconnecting, 2 off-grid
         self.grid_control_supported = None  # showButton - the app offers the off-grid switch
 
+        # AC charger serials from the station lookup (setup only).
+        self.station_ac_serials = []
+
     @property
     def station_id(self) -> str:
         return str(self._station_id)
@@ -320,7 +323,48 @@ class _SigenBaseClient:
                 count,
             )
         self._station_id = str(station_id)
+        # AC charger serials, offered as suggestions at setup. A list of
+        # strings in other clients' code; not yet seen on a real charger here.
+        serials = data.get("acSnList")
+        self.station_ac_serials = [
+            str(sn) for sn in serials if sn not in (None, "")
+        ] if isinstance(serials, list) else []
         return self._station_id
+
+    def discover_smart_loads(self):
+        """List the station's Smart Port loads that can be switched.
+
+        Reads the list the app shows on its smart load cards (captured
+        2026-11-29). Returns [(load_path, name), ...] as strings, or None if
+        the list can't be read, so setup can fall back to typing the path.
+        """
+        url = f"{self._base_url}/third-party-device/tp-device/manage/card/static-info"
+        res = self._request("GET", url, {"stationId": self._station_id, "showNewGenerator": "true"})
+        if res is None or res.status_code != 200:
+            _LOGGER.warning("Sigen smart load list read failed: %s", res.text if res else "no response")
+            return None
+        try:
+            body = res.json()
+        except ValueError:
+            _LOGGER.warning("Sigen smart load list returned non-JSON: %s", res.text)
+            return None
+        rows = body.get("data") if body.get("code") == 0 else None
+        if not isinstance(rows, list):
+            _LOGGER.warning("Sigen smart load list read rejected (code %s)", body.get("code"))
+            return None
+
+        loads = []
+        for row in rows:
+            # Type 11 is a smart load; isControllable is what the app uses
+            # to offer its on/off switch.
+            if not isinstance(row, dict) or row.get("type") != 11 or row.get("isControllable") is not True:
+                continue
+            path = row.get("loadPath")
+            if not isinstance(path, int) or any(p == str(path) for p, _ in loads):
+                continue
+            name = str(row.get("name") or row.get("title") or f"Smart Load {path}").strip()
+            loads.append((str(path), name))
+        return loads
 
     def _headers(self, token):
         return {
@@ -610,6 +654,10 @@ class SigenSmartLoadClient(_SigenBaseClient):
         self.control_mode = None      # 0 = Auto (Sig Schedule), 1 = Manual
         self.manual_switch = None     # 0 = contactor open/off, 1 = closed/on
 
+    def set_load_path(self, load_path):
+        """Choose the load after the client exists (setup picks it after login)."""
+        self._load_path = load_path
+
     def refresh(self):
         """Read current control mode + manual switch state from the cloud."""
         url = f"{self._base_url}/device/tp-device/smart-loads/control-mode"
@@ -697,6 +745,10 @@ class SigenAcChargerClient(_SigenBaseClient):
         self.monthly_energy = None    # kWh
         self.weekly_energy = None     # kWh
         self.lifetime_energy = None   # kWh
+
+    def set_charger_sn(self, charger_sn):
+        """Choose the charger after the client exists (setup picks it after login)."""
+        self._charger_sn = charger_sn
 
     def _params(self, **extra):
         params = {"stationId": self._station_id, "snCode": self._charger_sn}

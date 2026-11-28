@@ -16,6 +16,10 @@ from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.selector import (
     EntitySelector,
     EntitySelectorConfig,
+    SelectOptionDict,
+    SelectSelector,
+    SelectSelectorConfig,
+    SelectSelectorMode,
     TextSelector,
     TextSelectorConfig,
     TextSelectorType,
@@ -74,6 +78,8 @@ _LOGGER = logging.getLogger(__name__)
 # the same value as entries made before mySigen 4.1. A refresh token copied
 # from a web login is the fallback, in case Sigen changes the login again.
 # Station ID may be left blank: setup then looks it up after logging in.
+# Which load (or charger) to add is asked after the login, on its own page,
+# because that's when the station's loads and chargers can be listed.
 _PASSWORD_SELECTOR = TextSelector(TextSelectorConfig(type=TextSelectorType.PASSWORD))
 
 STEP_SMART_PORT_SCHEMA = vol.Schema({
@@ -82,8 +88,6 @@ STEP_SMART_PORT_SCHEMA = vol.Schema({
     vol.Optional(CONF_REFRESH_TOKEN): str,
     vol.Optional(CONF_STATION_ID): str,
     vol.Optional(CONF_REGION, default=DEFAULT_REGION): vol.In(REGION_CHOICES),
-    vol.Optional(CONF_LOAD_PATH, default=DEFAULT_LOAD_PATH): str,
-    vol.Optional(CONF_NAME, default="Sigen Smart Load"): str,
     vol.Optional(CONF_SCAN_INTERVAL, default=DEFAULT_SCAN_INTERVAL):
         vol.All(vol.Coerce(int), vol.Range(min=MIN_SCAN_INTERVAL)),
 })
@@ -112,8 +116,6 @@ STEP_AC_CHARGER_SCHEMA = vol.Schema({
     vol.Optional(CONF_REFRESH_TOKEN): str,
     vol.Optional(CONF_STATION_ID): str,
     vol.Optional(CONF_REGION, default=DEFAULT_REGION): vol.In(REGION_CHOICES),
-    vol.Required(CONF_CHARGER_SN): str,
-    vol.Optional(CONF_NAME, default="Sigen AC Charger"): str,
     vol.Optional(CONF_SCAN_INTERVAL, default=DEFAULT_SCAN_INTERVAL):
         vol.All(vol.Coerce(int), vol.Range(min=MIN_SCAN_INTERVAL)),
 })
@@ -128,8 +130,38 @@ STEP_AC_CHARGER_ADVANCED_SCHEMA = vol.Schema({
         vol.All(vol.Coerce(int), vol.Range(min=MIN_PROFILE_REFRESH_DAYS)),
 })
 
+DEFAULT_SMART_PORT_NAME = "Sigen Smart Load"
+DEFAULT_AC_CHARGER_NAME = "Sigen AC Charger"
+
 # Never shown back in a form after an error.
 _SECRET_KEYS = (CONF_PASSWORD, CONF_REFRESH_TOKEN)
+
+
+def _load_schema(loads: list[tuple[str, str]]) -> vol.Schema:
+    """Pick a found load from a list, or type its path if none were found."""
+    if loads:
+        options = [SelectOptionDict(value=path, label=f"{name} (port {path})") for path, name in loads]
+        load_field = {
+            vol.Required(CONF_LOAD_PATH, default=loads[0][0]): SelectSelector(
+                SelectSelectorConfig(options=options, mode=SelectSelectorMode.DROPDOWN)
+            )
+        }
+    else:
+        load_field = {vol.Required(CONF_LOAD_PATH, default=DEFAULT_LOAD_PATH): str}
+    return vol.Schema({**load_field, vol.Optional(CONF_NAME): str})
+
+
+def _charger_schema(serials: list[str]) -> vol.Schema:
+    """Suggest the station's chargers, but always allow typing a serial."""
+    if serials:
+        charger_field = {
+            vol.Required(CONF_CHARGER_SN, default=serials[0]): SelectSelector(
+                SelectSelectorConfig(options=serials, custom_value=True, mode=SelectSelectorMode.DROPDOWN)
+            )
+        }
+    else:
+        charger_field = {vol.Required(CONF_CHARGER_SN): str}
+    return vol.Schema({**charger_field, vol.Optional(CONF_NAME): str})
 
 
 def _resolve_base_url(data: dict) -> dict:
@@ -168,39 +200,31 @@ def _seed_refresh_token(client, data: dict) -> None:
         client.restore_cached_token(None, None, data[CONF_REFRESH_TOKEN])
 
 
-def _login_and_check(client, discover_station: bool) -> tuple[str, str | None]:
-    """Log in, find the station if needed, then do one status read.
-    Runs in the executor (the client uses blocking requests)."""
+def _connect(client, discover_station: bool, list_loads: bool):
+    """Log in, find the station if needed, and list its Smart Port loads.
+    Runs in the executor (the client uses blocking requests).
+    Returns (station_id, loads); loads is None when not asked for or unreadable."""
     if not client.login():
         raise CannotConnect
     if discover_station and not client.discover_station():
         raise StationNotFound
-    if not client.refresh():
-        raise CannotConnect
-    return client.station_id, client.refresh_token
+    loads = client.discover_smart_loads() if list_loads else None
+    return client.station_id, loads
 
 
-async def _validate_login(hass: HomeAssistant, client, data: dict) -> None:
-    """Confirm the credentials work, and fill in what the check learned.
-
-    Sets the station ID (looked up when left blank) and the refresh token.
-    Using a refresh token can hand back a new one, so the entry must keep
-    the one the check ended up with, not the pasted one.
-    """
-    _seed_refresh_token(client, data)
-    station_id, refresh_token = await hass.async_add_executor_job(
-        _login_and_check, client, not data[CONF_STATION_ID]
-    )
-    data[CONF_STATION_ID] = station_id
-    data[CONF_REFRESH_TOKEN] = refresh_token
+def _check_device(client) -> tuple[bool, str | None]:
+    """One status read of the chosen load or charger. Using a refresh token
+    can hand back a new one, so the entry must keep the latest."""
+    return client.refresh(), client.refresh_token
 
 
 def _smart_port_client(data: dict) -> SigenSmartLoadClient:
+    # The load path is chosen after the login (set_load_path).
     return SigenSmartLoadClient(
         data[CONF_USERNAME],
         data[CONF_PASSWORD],
         data[CONF_STATION_ID],
-        data[CONF_LOAD_PATH],
+        DEFAULT_LOAD_PATH,
         data[CONF_BASE_URL],
         data[CONF_AUTH_HEADER],
         data[CONF_USER_DEVICE_ID],
@@ -208,11 +232,12 @@ def _smart_port_client(data: dict) -> SigenSmartLoadClient:
 
 
 def _ac_charger_client(data: dict) -> SigenAcChargerClient:
+    # The charger serial is chosen after the login (set_charger_sn).
     return SigenAcChargerClient(
         data[CONF_USERNAME],
         data[CONF_PASSWORD],
         data[CONF_STATION_ID],
-        data[CONF_CHARGER_SN],
+        "",
         data[CONF_BASE_URL],
         data[CONF_AUTH_HEADER],
         data[CONF_USER_DEVICE_ID],
@@ -227,6 +252,12 @@ class SigenSmartPortConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
     def __init__(self) -> None:
         self._user_input: dict = {}
         self._advanced_input: dict = {}
+        # Set once logged in, and kept for the device page, so the whole
+        # setup uses one login.
+        self._data: dict = {}
+        self._client = None
+        self._loads: list[tuple[str, str]] = []
+        self._serials: list[str] = []
 
     async def async_step_user(self, user_input: dict | None = None) -> ConfigFlowResult:
         """First step: choose which kind of device to add."""
@@ -251,23 +282,42 @@ class SigenSmartPortConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             data_schema=self.add_suggested_values_to_schema(schema, self._advanced_input),
         )
 
-    async def _async_finish(self, data: dict, client, unique_id_for, step_id: str, schema):
-        """Check the login, then create the entry, or go back to the first
-        step with the reason - that's where the fix (password, station ID,
-        refresh token) is typed."""
+    async def _async_connect(self, user_input: dict, client_factory, list_loads: bool,
+                             step_id: str, schema):
+        """Log in with what was entered so far. Returns None when logged in,
+        or the first page again with the reason - that's where the fix
+        (password, station ID, refresh token) is typed."""
+        self._advanced_input = dict(user_input)
+        data = _resolve_base_url({**self._user_input, **user_input})
+        client = client_factory(data)
+        _seed_refresh_token(client, data)
         try:
-            await _validate_login(self.hass, client, data)
+            station_id, loads = await self.hass.async_add_executor_job(
+                _connect, client, not data[CONF_STATION_ID], list_loads
+            )
         except StationNotFound:
             return self._show_first_step(step_id, schema, {"base": "station_not_found"})
         except CannotConnect:
             return self._show_first_step(step_id, schema, {"base": "cannot_connect"})
+        data[CONF_STATION_ID] = station_id
+        self._data, self._client, self._loads = data, client, loads or []
+        return None
 
-        # Checked after the login, because the station ID may only be known
-        # now. One entry per physical device; a second load or charger on
-        # the same station is a normal "Add device".
-        await self.async_set_unique_id(unique_id_for(data))
+    async def _async_finish(self, unique_id: str, apply_choice, step_id: str, schema,
+                            name: str) -> ConfigFlowResult:
+        """Check the chosen load/charger with one status read, then create
+        the entry. One entry per physical device; a second load or charger
+        on the same station is a normal "Add device"."""
+        await self.async_set_unique_id(unique_id)
         self._abort_if_unique_id_configured()
-        return self.async_create_entry(title=data[CONF_NAME], data=data)
+
+        apply_choice(self._client)
+        ok, refresh_token = await self.hass.async_add_executor_job(_check_device, self._client)
+        if not ok:
+            return self.async_show_form(step_id=step_id, data_schema=schema,
+                                        errors={"base": "cannot_read_device"})
+        data = {**self._data, CONF_NAME: name, CONF_REFRESH_TOKEN: refresh_token}
+        return self.async_create_entry(title=name, data=data)
 
     # --------------------------------------------------------- Smart Port
     async def async_step_smart_port(self, user_input: dict | None = None) -> ConfigFlowResult:
@@ -289,14 +339,40 @@ class SigenSmartPortConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         if user_input is None:
             return self._show_advanced_step("smart_port_advanced", STEP_SMART_PORT_ADVANCED_SCHEMA)
 
-        self._advanced_input = dict(user_input)
-        data = _resolve_base_url({**self._user_input, **user_input})
+        failed = await self._async_connect(
+            user_input, _smart_port_client, True, "smart_port", STEP_SMART_PORT_SCHEMA
+        )
+        if failed:
+            return failed
+
+        # Offer only loads that aren't set up yet. If the list was read but
+        # every load is taken, there's nothing to add.
+        taken = self._async_current_ids()
+        station = self._data[CONF_STATION_ID]
+        found = self._loads
+        self._loads = [(p, n) for p, n in found if f"{station}_{p}" not in taken]
+        if found and not self._loads:
+            return self.async_abort(reason="all_loads_configured")
+        return await self.async_step_smart_port_load()
+
+    async def async_step_smart_port_load(self, user_input: dict | None = None) -> ConfigFlowResult:
+        """Choose the load: from the station's list, or by typing its path
+        when the list couldn't be read."""
+        if self._client is None:
+            return await self.async_step_user()
+        schema = _load_schema(self._loads)
+        if user_input is None:
+            return self.async_show_form(step_id="smart_port_load", data_schema=schema)
+
+        path = str(user_input[CONF_LOAD_PATH]).strip()
+        name = (user_input.get(CONF_NAME) or "").strip() or next(
+            (n for p, n in self._loads if p == path), DEFAULT_SMART_PORT_NAME
+        )
+        self._data[CONF_LOAD_PATH] = path
         return await self._async_finish(
-            data,
-            _smart_port_client(data),
-            lambda d: f"{d[CONF_STATION_ID]}_{d[CONF_LOAD_PATH]}",
-            "smart_port",
-            STEP_SMART_PORT_SCHEMA,
+            f"{self._data[CONF_STATION_ID]}_{path}",
+            lambda client: client.set_load_path(path),
+            "smart_port_load", schema, name,
         )
 
     # --------------------------------------------------------- AC Charger
@@ -338,16 +414,38 @@ class SigenSmartPortConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         if user_input is None:
             return self._show_advanced_step("ac_charger_advanced", STEP_AC_CHARGER_ADVANCED_SCHEMA)
 
-        self._advanced_input = dict(user_input)
-        data = _resolve_base_url({**self._user_input, **user_input})
+        failed = await self._async_connect(
+            user_input, _ac_charger_client, False, "ac_charger", STEP_AC_CHARGER_SCHEMA
+        )
+        if failed:
+            return failed
+
+        # Suggest the station's chargers that aren't set up yet (only known
+        # when the station was looked up). Typing a serial always works.
+        taken = self._async_current_ids()
+        station = self._data[CONF_STATION_ID]
+        self._serials = [
+            sn for sn in self._client.station_ac_serials if f"ac_{station}_{sn}" not in taken
+        ]
+        return await self.async_step_ac_charger_device()
+
+    async def async_step_ac_charger_device(self, user_input: dict | None = None) -> ConfigFlowResult:
+        """Choose the charger: suggested from the station, or typed."""
+        if self._client is None:
+            return await self.async_step_user()
+        schema = _charger_schema(self._serials)
+        if user_input is None:
+            return self.async_show_form(step_id="ac_charger_device", data_schema=schema)
+
+        serial = str(user_input[CONF_CHARGER_SN]).strip()
+        name = (user_input.get(CONF_NAME) or "").strip() or DEFAULT_AC_CHARGER_NAME
+        self._data[CONF_CHARGER_SN] = serial
         # Separate unique_id namespace (ac_ prefix) from Smart Port loads,
         # keyed by charger serial rather than load_path.
         return await self._async_finish(
-            data,
-            _ac_charger_client(data),
-            lambda d: f"ac_{d[CONF_STATION_ID]}_{d[CONF_CHARGER_SN]}",
-            "ac_charger",
-            STEP_AC_CHARGER_SCHEMA,
+            f"ac_{self._data[CONF_STATION_ID]}_{serial}",
+            lambda client: client.set_charger_sn(serial),
+            "ac_charger_device", schema, name,
         )
 
     @staticmethod

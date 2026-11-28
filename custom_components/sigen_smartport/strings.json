@@ -10,15 +10,13 @@
       },
       "smart_port": {
         "title": "Connect to Sigen Cloud",
-        "description": "Enter your mySigen email and password and pick your region. The station is found automatically. If the password login ever stops working, use a refresh token instead (see [Capturing a refresh token](https://github.com/psi70y/Sig-Smart-Port-Control#capturing-a-refresh-token)).",
+        "description": "Enter your mySigen email and password and pick your region. The station is found automatically, and you choose the load on a later page. If the password login ever stops working, use a refresh token instead (see [Capturing a refresh token](https://github.com/psi70y/Sig-Smart-Port-Control#capturing-a-refresh-token)).",
         "data": {
           "username": "Username (email)",
           "password": "Password",
           "refresh_token": "Refresh token (optional fallback)",
           "station_id": "Station ID (optional)",
           "region": "Region",
-          "load_path": "Load Path (leave as 1 unless you have multiple Smart Port loads)",
-          "name": "Name for this device",
           "scan_interval": "Poll interval (seconds)"
         },
         "data_description": {
@@ -37,17 +35,26 @@
           "profile_refresh_days": "Refresh full Energy Profile list every (days)"
         }
       },
+      "smart_port_load": {
+        "title": "Choose your Smart Port load",
+        "description": "Pick the load to add. Loads you've already added aren't listed. If the list couldn't be read, enter the load path instead: 1 for the first load, 2 for the second, and so on.",
+        "data": {
+          "load_path": "Smart Port load",
+          "name": "Name for this device"
+        },
+        "data_description": {
+          "name": "Leave blank to use the load's name from the mySigen app, or \"Sigen Smart Load\" if the list couldn't be read."
+        }
+      },
       "ac_charger": {
         "title": "Connect your AC Charger to Sigen Cloud",
-        "description": "Enter the charger's serial number (shown on the charger screen in the app, e.g. under Device Info) and pick your region. Leave email and password blank to reuse the ones from a Smart Port load you've already added. The station is found automatically. A refresh token is the fallback if the password login stops working; each device needs its own, from its own login.",
+        "description": "Enter your mySigen email and password and pick your region. Leave email and password blank to reuse the ones from a Smart Port load you've already added. The station is found automatically, and you choose the charger on a later page. A refresh token is the fallback if the password login stops working; each device needs its own, from its own login.",
         "data": {
           "username": "Username (email)",
           "password": "Password",
           "refresh_token": "Refresh token (optional fallback)",
           "station_id": "Station ID (optional)",
           "region": "Region",
-          "charger_sn": "Charger Serial Number",
-          "name": "Name for this device",
           "scan_interval": "Poll interval (seconds)"
         },
         "data_description": {
@@ -65,16 +72,29 @@
           "user_device_id": "Device ID",
           "profile_refresh_days": "Refresh full Energy Profile list every (days)"
         }
+      },
+      "ac_charger_device": {
+        "title": "Choose your AC Charger",
+        "description": "Pick the charger, or type its serial number (shown on the charger screen in the app, e.g. under Device Info).",
+        "data": {
+          "charger_sn": "Charger Serial Number",
+          "name": "Name for this device"
+        },
+        "data_description": {
+          "name": "Leave blank to call it \"Sigen AC Charger\"."
+        }
       }
     },
     "error": {
       "cannot_connect": "Couldn't log in or read status. Double-check your email, password, region and (for chargers) the serial number. If you used a refresh token, it can only be used while it's still valid, so copy a fresh one if in doubt.",
       "missing_credentials": "Enter your email and password (or a refresh token). They can only be left blank once a Smart Port load with a password has been added.",
       "missing_password_or_token": "Enter your password (or a refresh token).",
-      "station_not_found": "Logged in, but couldn't look up your station. Enter the station ID by hand (see the README for where to find it)."
+      "station_not_found": "Logged in, but couldn't look up your station. Enter the station ID by hand (see the README for where to find it).",
+      "cannot_read_device": "Logged in, but couldn't read this device. Check the load path or the charger's serial number."
     },
     "abort": {
-      "already_configured": "This device is already set up."
+      "already_configured": "This device is already set up.",
+      "all_loads_configured": "All the Smart Port loads on this station are already set up."
     }
   },
   "options": {
