@@ -83,6 +83,17 @@
         "data_description": {
           "name": "Leave blank to call it \"Sigen AC Charger\"."
         }
+      },
+      "reauth_confirm": {
+        "title": "Sign in to mySigen again",
+        "description": "Sigenergy rejected the saved login for {name}, for example because the password was changed. Enter your mySigen email and password to reconnect it. Its settings, entities and automations are kept.",
+        "data": {
+          "username": "Username (email)",
+          "password": "Password"
+        },
+        "data_description": {
+          "password": "Your mySigen password, as you type it in the app."
+        }
       }
     },
     "error": {
@@ -90,11 +101,15 @@
       "missing_credentials": "Enter your email and password (or a refresh token). They can only be left blank once a Smart Port load with a password has been added.",
       "missing_password_or_token": "Enter your password (or a refresh token).",
       "station_not_found": "Logged in, but couldn't look up your station. Enter the station ID by hand (see the README for where to find it).",
-      "cannot_read_device": "Logged in, but couldn't read this device. Check the load path or the charger's serial number."
+      "cannot_read_device": "Logged in, but couldn't read this device. Check the load path or the charger's serial number.",
+      "invalid_auth": "Sigenergy rejected this email and password. Check them in the mySigen app.",
+      "wrong_account": "Logged in, but this account can't read this device. Use the mySigen account the device was set up with."
     },
     "abort": {
       "already_configured": "This device is already set up.",
-      "all_loads_configured": "All the Smart Port loads on this station are already set up."
+      "all_loads_configured": "All the Smart Port loads on this station are already set up.",
+      "reauth_successful": "Signed in again. The device is reconnecting.",
+      "reauth_entry_missing": "This device no longer exists, so there's nothing to sign in again for."
     }
   },
   "options": {

@@ -78,6 +78,19 @@ _USER_AGENT = (
 )
 
 
+def _is_auth_rejection(response) -> bool:
+    """True if a token request was answered with a refusal of the login
+    itself, False for a server error or a rate limit (HTTP or code 429),
+    which are worth simply trying again later."""
+    if response.status_code >= 500 or response.status_code == 429:
+        return False
+    try:
+        body = response.json()
+    except ValueError:
+        return response.status_code != 200
+    return not (isinstance(body, dict) and body.get("code") == 429)
+
+
 class _SigenBaseClient:
     """Auth + low-level request handling shared by every Sigen client."""
 
@@ -101,6 +114,15 @@ class _SigenBaseClient:
                                    # this needs to remain meaningful after a
                                    # process restart, when restored from disk.
         self._refresh_token = None
+
+        # True once Sigen itself has rejected the login: a wrong or changed
+        # password, or a rejected refresh token with no password to fall
+        # back to. Network errors, server errors and rate limits don't set
+        # it. The coordinator turns it into a "sign in again" prompt.
+        self.auth_failed = False
+        # Whether the last refresh_token grant was answered with a rejection
+        # (rather than failing on the network).
+        self._refresh_rejected = False
 
         self.available = False
 
@@ -131,6 +153,11 @@ class _SigenBaseClient:
     def refresh_token(self):
         """Latest refresh token, so setup can hand it on to the new entry."""
         return self._refresh_token
+
+    @property
+    def token_expiry(self) -> float:
+        """When the current access token runs out (epoch seconds, 0 if none)."""
+        return self._token_expiry
 
     def restore_cached_token(self, token, expiry_epoch, refresh_token=None):
         """Reload a previously-persisted token (e.g. after a restart) so we
@@ -174,6 +201,7 @@ class _SigenBaseClient:
 
         self._token = token
         self._refresh_token = data.get("refresh_token", self._refresh_token)
+        self.auth_failed = False
 
         expires_in = data.get("expires_in")
         if isinstance(expires_in, (int, float)) and expires_in > _TOKEN_EXPIRY_BUFFER_SECONDS:
@@ -194,6 +222,7 @@ class _SigenBaseClient:
     def _refresh_with_token(self):
         """Renew using the refresh_token grant - what Sigen's own app does
         near expiry, rather than a full password re-login."""
+        self._refresh_rejected = False
         if not self._refresh_token:
             return None
 
@@ -216,6 +245,7 @@ class _SigenBaseClient:
                             expiry_str,
                         )
                         return token
+            self._refresh_rejected = _is_auth_rejection(response)
             _LOGGER.debug("Sigen refresh_token grant rejected, will fall back to full login: %s", response.text)
         except Exception as e:  # noqa: BLE001
             _LOGGER.debug("Exception during Sigen token refresh (will fall back to full login): %s", e)
@@ -237,8 +267,10 @@ class _SigenBaseClient:
             # to fall back to.
             _LOGGER.error(
                 "Sigenergy Cloud Control: refresh token was rejected and no password is set - "
-                "set up the device again with a new refresh token"
+                "sign in again with your email and password when Home Assistant asks"
             )
+            if self._refresh_rejected:
+                self.auth_failed = True
             self._token = None
             self._token_expiry = 0.0
             return None
@@ -264,9 +296,10 @@ class _SigenBaseClient:
                             expiry_str,
                         )
                         return token
+            self.auth_failed = _is_auth_rejection(response)
             _LOGGER.error(
                 "Sigen password login rejected (HTTP %s): %s - check the email and password, "
-                "or set the device up again with a refresh token "
+                "and sign in again when Home Assistant asks "
                 "(see 'If your setup gets logged out' in the README)",
                 response.status_code,
                 response.text,

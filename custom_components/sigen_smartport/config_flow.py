@@ -1,6 +1,8 @@
 """Config flow for Sigenergy Cloud Control (Smart Port load + AC Charger)."""
 
 import logging
+from collections.abc import Mapping
+from typing import Any
 
 # HA 2026.9 replaced voluptuous with probatio (same API).
 # Fall back so older HA versions still load.
@@ -68,6 +70,7 @@ from .const import (
     REGION_CHOICES,
     CUSTOM_REGION,
 )
+from . import token_store
 from .sigen_api import SigenSmartLoadClient, SigenAcChargerClient, encode_password
 
 _LOGGER = logging.getLogger(__name__)
@@ -128,6 +131,13 @@ STEP_AC_CHARGER_ADVANCED_SCHEMA = vol.Schema({
     vol.Optional(CONF_USER_DEVICE_ID, default=DEFAULT_USER_DEVICE_ID): str,
     vol.Optional(CONF_PROFILE_REFRESH_DAYS, default=DEFAULT_PROFILE_REFRESH_DAYS):
         vol.All(vol.Coerce(int), vol.Range(min=MIN_PROFILE_REFRESH_DAYS)),
+})
+
+# Signing in again (reauth) asks only for the login; everything else about
+# the entry stays as it is.
+STEP_REAUTH_SCHEMA = vol.Schema({
+    vol.Required(CONF_USERNAME): str,
+    vol.Required(CONF_PASSWORD): _PASSWORD_SELECTOR,
 })
 
 DEFAULT_SMART_PORT_NAME = "Sigen Smart Load"
@@ -216,6 +226,18 @@ def _check_device(client) -> tuple[bool, str | None]:
     """One status read of the chosen load or charger. Using a refresh token
     can hand back a new one, so the entry must keep the latest."""
     return client.refresh(), client.refresh_token
+
+
+def _reauth_check(client) -> tuple[str | None, str | None]:
+    """Log in with the new email and password, then read the entry's own
+    load or charger once, so a different account (one that can't see this
+    device) is caught. Runs in the executor.
+    Returns (error, refresh_token); error is None when it all worked."""
+    if not client.login():
+        return ("invalid_auth" if client.auth_failed else "cannot_connect"), None
+    if not client.refresh():
+        return "wrong_account", None
+    return None, client.refresh_token
 
 
 def _smart_port_client(data: dict) -> SigenSmartLoadClient:
@@ -446,6 +468,65 @@ class SigenSmartPortConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             f"ac_{self._data[CONF_STATION_ID]}_{serial}",
             lambda client: client.set_charger_sn(serial),
             "ac_charger_device", schema, name,
+        )
+
+    # ------------------------------------------------------------ Reauth
+    async def async_step_reauth(self, entry_data: Mapping[str, Any]) -> ConfigFlowResult:
+        """Started by HA when a poll finds Sigen rejected the saved login
+        (see _raise_if_auth_failed in __init__.py)."""
+        return await self.async_step_reauth_confirm()
+
+    async def async_step_reauth_confirm(self, user_input: dict | None = None) -> ConfigFlowResult:
+        """Ask for the mySigen email and password again, check them against
+        this entry's own device, and save them on the entry. The entry's
+        settings, entities and automations stay as they are."""
+        entry = self.hass.config_entries.async_get_entry(self.context["entry_id"])
+        if entry is None:
+            return self.async_abort(reason="reauth_entry_missing")
+        errors: dict[str, str] = {}
+
+        if user_input is not None:
+            username = (user_input.get(CONF_USERNAME) or "").strip()
+            password = user_input.get(CONF_PASSWORD) or ""
+            data = {
+                **entry.data,
+                CONF_USERNAME: username,
+                CONF_PASSWORD: encode_password(password),
+            }
+            # Log in against the URL the entry really uses (Configure can
+            # change it), with no refresh token, so the password is tested.
+            login_data = {
+                **data,
+                CONF_BASE_URL: entry.options.get(
+                    CONF_BASE_URL, entry.data.get(CONF_BASE_URL, DEFAULT_BASE_URL)
+                ),
+            }
+            if entry.data.get(CONF_DEVICE_KIND) == DEVICE_KIND_AC_CHARGER:
+                client = _ac_charger_client(login_data)
+                client.set_charger_sn(entry.data[CONF_CHARGER_SN])
+            else:
+                client = _smart_port_client(login_data)
+                client.set_load_path(entry.data.get(CONF_LOAD_PATH, DEFAULT_LOAD_PATH))
+
+            error, refresh_token = await self.hass.async_add_executor_job(_reauth_check, client)
+            if error:
+                errors["base"] = error
+            else:
+                _LOGGER.info("Sigenergy Cloud Control: signed in again for '%s'", entry.title)
+                data[CONF_REFRESH_TOKEN] = refresh_token
+                # Drop the old token file, so the reload starts from the
+                # refresh token this login just got (like a new entry does).
+                await token_store(self.hass, entry.entry_id).async_remove()
+                return self.async_update_reload_and_abort(
+                    entry, data=data, reason="reauth_successful"
+                )
+
+        suggested = {CONF_USERNAME: (user_input or entry.data).get(CONF_USERNAME, "")}
+        return self.async_show_form(
+            step_id="reauth_confirm",
+            data_schema=self.add_suggested_values_to_schema(STEP_REAUTH_SCHEMA, suggested),
+            description_placeholders={"name": entry.title},
+            errors=errors,
         )
 
     @staticmethod

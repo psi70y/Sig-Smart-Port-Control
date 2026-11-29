@@ -16,7 +16,7 @@ except ImportError:  # HA < 2026.9
 from homeassistant.config_entries import ConfigEntry, ConfigEntryState
 from homeassistant.core import HomeAssistant, ServiceCall, callback
 from homeassistant.const import ATTR_DEVICE_ID, ATTR_ENTITY_ID, CONF_USERNAME, CONF_PASSWORD
-from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
+from homeassistant.exceptions import ConfigEntryAuthFailed, HomeAssistantError, ServiceValidationError
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
@@ -118,6 +118,11 @@ START_MANUAL_CONTROL_SCHEMA = vol.Schema({
     vol.Optional("replace_running", default=False): cv.boolean,
 })
 STOP_MANUAL_CONTROL_SCHEMA = vol.Schema({**cv.TARGET_SERVICE_FIELDS})
+
+
+def token_store(hass: HomeAssistant, entry_id: str) -> Store:
+    """Per-entry file holding the current access and refresh token."""
+    return Store(hass, TOKEN_STORAGE_VERSION, f"{DOMAIN}_{entry_id}_token")
 
 
 def _ac_charger_store(hass: HomeAssistant, entry: ConfigEntry) -> Store:
@@ -285,6 +290,16 @@ class _StationCoordinatorMixin:
             self._manual_end_unsub()
             self._manual_end_unsub = None
 
+    def _raise_if_auth_failed(self) -> None:
+        """After a failed poll: if Sigen rejected the login itself, ask the
+        user to sign in again. HA then shows a "Re-authentication required"
+        card and stops polling this device until it's done, so a wrong
+        password isn't retried every poll."""
+        if self.client.auth_failed:
+            raise ConfigEntryAuthFailed(
+                "Sigenergy rejected the saved login. Sign in again with your mySigen email and password."
+            )
+
     def _grid_data(self) -> dict:
         return {
             "grid_status": self.client.grid_status,
@@ -344,6 +359,7 @@ class SigenCoordinator(_StationCoordinatorMixin, DataUpdateCoordinator):
     async def _async_update_data(self):
         ok = await self.hass.async_add_executor_job(self.client.refresh)
         if not ok:
+            self._raise_if_auth_failed()
             raise UpdateFailed("Could not read status from Sigen cloud")
 
         if self.owns_station_profile:
@@ -388,6 +404,7 @@ class SigenAcChargerCoordinator(_StationCoordinatorMixin, DataUpdateCoordinator)
     async def _async_update_data(self):
         ok = await self.hass.async_add_executor_job(self.client.refresh)
         if not ok:
+            self._raise_if_auth_failed()
             raise UpdateFailed("Could not read AC charger status from Sigen cloud")
         await self.async_save_grid_power()
 
@@ -571,7 +588,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     # the ~12h token lifetime alone would suggest, which appears to be what
     # was tripping Sigen's cloud into force-logging-out the mySigen app/web
     # portal.
-    store: Store = Store(hass, TOKEN_STORAGE_VERSION, f"{DOMAIN}_{entry.entry_id}_token")
+    store = token_store(hass, entry.entry_id)
     stored_token = await store.async_load()
 
     def _persist_token(token: str, expiry_epoch: float, refresh_token: str) -> None:
@@ -752,8 +769,7 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
     """Clean up the persisted token file when the integration is fully removed
     (not just unloaded/reloaded)."""
-    store: Store = Store(hass, TOKEN_STORAGE_VERSION, f"{DOMAIN}_{entry.entry_id}_token")
-    await store.async_remove()
+    await token_store(hass, entry.entry_id).async_remove()
     _release_station_profile(hass, entry)
     if _get_device_kind(entry) == DEVICE_KIND_AC_CHARGER:
         await _ac_charger_store(hass, entry).async_remove()
