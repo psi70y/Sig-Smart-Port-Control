@@ -49,7 +49,7 @@ The official Sigenergy OpenAPI restricts or completely locks out remote control 
 - **Configurable poll interval**: how often HA checks the cloud for real state, adjustable per device.
 - **Configurable Energy Profile list refresh**: how often the full list of selectable profiles/modes is automatically re-checked in the background (default 30 days) — a safety net alongside the manual button.
 - **AC EV Charger** (optional): status, current and energy sensors, plus Charging Mode, Battery Boost and Grid Charging controls — see [AC EV Charger](#ac-ev-charger).
-- **Automatic, restart-safe token management**: tokens (and refresh tokens) persist to disk and renew gently via a refresh grant, entirely behind the scenes — no re-authentication prompts, and no forced logouts of the mySigen app/web portal.
+- **Automatic, restart-safe token management**: tokens (and refresh tokens) persist to disk and renew gently via a refresh grant, entirely behind the scenes — no re-authentication prompts in normal use, and no forced logouts of the mySigen app/web portal.
 
 ---
 
@@ -135,21 +135,24 @@ The mySigen app's own, simpler form of the login still works, and from version 3
 
 ### If your setup gets logged out
 
-A session can still end. For example, the refresh token can be rejected after Home Assistant has been offline for a long time. When that happens, the device's entities become unavailable and the log shows one of these errors:
+A session can still end. For example, the refresh token can be rejected after Home Assistant has been offline for a long time, or the mySigen password was changed. When Sigenergy rejects the saved login, the log shows one of these errors:
 
 - `Sigenergy Cloud Control: refresh token was rejected and no password is set` (setups made with only a refresh token)
 - `Sigen password login rejected` (the password is wrong or was changed, or Sigenergy changed its login again)
 
-There's no "sign in again" prompt yet. To reconnect:
+From version 3.1.0, Home Assistant then asks you to sign in again, and stops polling that device until you do, so a wrong password isn't retried every few minutes. To reconnect:
 
-1. Note your settings under **Configure** (poll interval, Price Spike Export, Off-Grid Control) and your Instant Manual Control duration and power limit, because deleting the device clears them
-2. **Settings → Devices & Services → Sigenergy Cloud Control**, open the device's **⋮** menu and choose **Delete**
-3. Add it again with your email and password (or a fresh refresh token, see [Capturing a refresh token](#capturing-a-refresh-token)), using the **same name** as before so the entity IDs and your automations stay the same
-4. Set those settings again
+1. Go to **Settings → Devices & Services**. The device shows a **Re-authentication required** card (it's also listed under **Settings → Repairs**/notifications)
+2. Choose **Reconfigure** / **Re-authenticate**, and enter your mySigen email and password
+3. The device reconnects. Its settings (Configure, Price Spike Export, Off-Grid Control, manual control duration and power limit), entities and automations are all kept
+
+Use the same mySigen account the device was set up with. Network problems or Sigenergy's servers being down don't trigger this prompt: the device just shows as unavailable and recovers by itself.
 
 ### Reporting problems
 
 If the mySigen app or web portal gets logged out unexpectedly, please open an issue with your Home Assistant logs (filter for "Sigenergy Cloud Control", or "Sigen Smart Port" on versions before 2.9.0) covering that period — the integration logs every login and refresh event at `info` level to help diagnose it.
+
+For any other problem, a diagnostics file helps too (from version 3.1.0): **Settings → Devices & Services → Sigenergy Cloud Control**, open the device's **⋮** menu and choose **Download diagnostics**, then attach the file to the issue. It shows the device's settings, its login state and what the last poll read. Your email, password, tokens, station ID, serial numbers and notify action are replaced with `**REDACTED**`, but have a quick look before you post it.
 
 ---
 
