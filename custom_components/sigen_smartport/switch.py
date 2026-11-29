@@ -14,6 +14,7 @@ from .const import (
     DOMAIN,
     CONF_DEVICE_KIND,
     DEVICE_KIND_AC_CHARGER,
+    DEVICE_KIND_STATION,
     AC_FIELD_BATTERY_BOOST,
     AC_FIELD_GRID_CHARGING,
     AC_FIELD_MAX_GRID_POWER,
@@ -28,11 +29,15 @@ async def async_setup_entry(
     hass: HomeAssistant, entry: ConfigEntry, async_add_entities: AddEntitiesCallback
 ) -> None:
     coordinator = hass.data[DOMAIN][entry.entry_id]
-    if entry.data.get(CONF_DEVICE_KIND) == DEVICE_KIND_AC_CHARGER:
+    kind = entry.data.get(CONF_DEVICE_KIND)
+    if kind == DEVICE_KIND_AC_CHARGER:
         entities = [
             SigenAcChargerBatteryBoostSwitch(coordinator, entry),
             SigenAcChargerGridChargingSwitch(coordinator, entry),
         ]
+    elif kind == DEVICE_KIND_STATION:
+        # Station only: just the station-wide entities below.
+        entities = []
     else:
         entities = [SigenSmartPortControlSwitch(coordinator, entry)]
     # Station-wide, so only the entry that owns the station's Energy

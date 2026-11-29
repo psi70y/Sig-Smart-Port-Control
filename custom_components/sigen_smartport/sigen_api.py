@@ -13,6 +13,9 @@ authenticated request helper. Two concrete clients build on it:
     GET  .../gateway/gateway-status        -> on-grid / off-grid status
     POST .../gateway/ongrid-state/update   -> go off-grid / reconnect
 
+  - SigenStationClient: station-wide features only (no load or charger);
+    its status read is the current Energy Profile
+
   - SigenAcChargerClient: AC EV charger status + charging mode
     GET  .../acevse/charge/status          -> plug/charge status code
     GET  .../acevse/charge/read/current    -> live charge current
@@ -672,6 +675,15 @@ class _SigenBaseClient:
                 return True
         _LOGGER.error("Error sending Sigen off-grid command %s: %s", body, res.text if res else "no response")
         return False
+
+
+class SigenStationClient(_SigenBaseClient):
+    """Station-wide features only, for a setup with no Smart Port load or
+    AC charger. Its status read is the station's current Energy Profile."""
+
+    def refresh(self):
+        self.available = self.fetch_current_profile()
+        return self.available
 
 
 class SigenSmartLoadClient(_SigenBaseClient):

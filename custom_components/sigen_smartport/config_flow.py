@@ -38,6 +38,7 @@ from .const import (
     CONF_DEVICE_KIND,
     DEVICE_KIND_SMART_PORT,
     DEVICE_KIND_AC_CHARGER,
+    DEVICE_KIND_STATION,
     CONF_STATION_ID,
     CONF_LOAD_PATH,
     CONF_CHARGER_SN,
@@ -71,7 +72,7 @@ from .const import (
     CUSTOM_REGION,
 )
 from . import token_store
-from .sigen_api import SigenSmartLoadClient, SigenAcChargerClient, encode_password
+from .sigen_api import SigenSmartLoadClient, SigenAcChargerClient, SigenStationClient, encode_password
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -142,6 +143,7 @@ STEP_REAUTH_SCHEMA = vol.Schema({
 
 DEFAULT_SMART_PORT_NAME = "Sigen Smart Load"
 DEFAULT_AC_CHARGER_NAME = "Sigen AC Charger"
+DEFAULT_STATION_NAME = "Sigen Station"
 
 # Never shown back in a form after an error.
 _SECRET_KEYS = (CONF_PASSWORD, CONF_REFRESH_TOKEN)
@@ -253,6 +255,17 @@ def _smart_port_client(data: dict) -> SigenSmartLoadClient:
     )
 
 
+def _station_client(data: dict) -> SigenStationClient:
+    return SigenStationClient(
+        data[CONF_USERNAME],
+        data[CONF_PASSWORD],
+        data[CONF_STATION_ID],
+        data[CONF_BASE_URL],
+        data[CONF_AUTH_HEADER],
+        data[CONF_USER_DEVICE_ID],
+    )
+
+
 def _ac_charger_client(data: dict) -> SigenAcChargerClient:
     # The charger serial is chosen after the login (set_charger_sn).
     return SigenAcChargerClient(
@@ -285,7 +298,7 @@ class SigenSmartPortConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         """First step: choose which kind of device to add."""
         return self.async_show_menu(
             step_id="user",
-            menu_options=["smart_port", "ac_charger"],
+            menu_options=["smart_port", "ac_charger", "station"],
         )
 
     def _show_first_step(self, step_id: str, schema, errors: dict) -> ConfigFlowResult:
@@ -470,6 +483,52 @@ class SigenSmartPortConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             "ac_charger_device", schema, name,
         )
 
+    # ------------------------------------------------------- Station only
+    # For setups with no Smart Port load or AC charger: just the station's
+    # Energy Profile, Instant Manual Control, Price Spike Export and
+    # Off-Grid Control. Same login pages as a Smart Port load.
+    async def async_step_station(self, user_input: dict | None = None) -> ConfigFlowResult:
+        errors: dict[str, str] = {}
+
+        if user_input is not None:
+            user_input = dict(user_input)
+            _clean_credentials(user_input)
+            self._user_input = user_input
+            if not user_input[CONF_PASSWORD] and not user_input[CONF_REFRESH_TOKEN]:
+                errors["base"] = "missing_password_or_token"
+            else:
+                self._user_input[CONF_DEVICE_KIND] = DEVICE_KIND_STATION
+                return self._show_advanced_step("station_advanced", STEP_SMART_PORT_ADVANCED_SCHEMA)
+
+        return self._show_first_step("station", STEP_SMART_PORT_SCHEMA, errors)
+
+    async def async_step_station_advanced(self, user_input: dict | None = None) -> ConfigFlowResult:
+        if user_input is None:
+            return self._show_advanced_step("station_advanced", STEP_SMART_PORT_ADVANCED_SCHEMA)
+
+        failed = await self._async_connect(
+            user_input, _station_client, False, "station", STEP_SMART_PORT_SCHEMA
+        )
+        if failed:
+            return failed
+
+        station = self._data[CONF_STATION_ID]
+        await self.async_set_unique_id(f"station_{station}")
+        self._abort_if_unique_id_configured()
+        # A load or charger already set up on this station already has the
+        # station's features, so a Station only entry would add nothing.
+        if any(
+            str(entry.data.get(CONF_STATION_ID)) == str(station)
+            for entry in self._async_current_entries(include_ignore=False)
+        ):
+            return self.async_abort(reason="station_features_already_set_up")
+
+        ok, refresh_token = await self.hass.async_add_executor_job(_check_device, self._client)
+        if not ok:
+            return self._show_first_step("station", STEP_SMART_PORT_SCHEMA, {"base": "station_read_failed"})
+        data = {**self._data, CONF_NAME: DEFAULT_STATION_NAME, CONF_REFRESH_TOKEN: refresh_token}
+        return self.async_create_entry(title=DEFAULT_STATION_NAME, data=data)
+
     # ------------------------------------------------------------ Reauth
     async def async_step_reauth(self, entry_data: Mapping[str, Any]) -> ConfigFlowResult:
         """Started by HA when a poll finds Sigen rejected the saved login
@@ -501,9 +560,12 @@ class SigenSmartPortConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                     CONF_BASE_URL, entry.data.get(CONF_BASE_URL, DEFAULT_BASE_URL)
                 ),
             }
-            if entry.data.get(CONF_DEVICE_KIND) == DEVICE_KIND_AC_CHARGER:
+            kind = entry.data.get(CONF_DEVICE_KIND)
+            if kind == DEVICE_KIND_AC_CHARGER:
                 client = _ac_charger_client(login_data)
                 client.set_charger_sn(entry.data[CONF_CHARGER_SN])
+            elif kind == DEVICE_KIND_STATION:
+                client = _station_client(login_data)
             else:
                 client = _smart_port_client(login_data)
                 client.set_load_path(entry.data.get(CONF_LOAD_PATH, DEFAULT_LOAD_PATH))

@@ -30,9 +30,11 @@ from .const import (
     DOMAIN,
     PLATFORMS_SMART_PORT,
     PLATFORMS_AC_CHARGER,
+    PLATFORMS_STATION,
     CONF_DEVICE_KIND,
     DEVICE_KIND_SMART_PORT,
     DEVICE_KIND_AC_CHARGER,
+    DEVICE_KIND_STATION,
     CONF_STATION_ID,
     CONF_LOAD_PATH,
     CONF_CHARGER_SN,
@@ -77,7 +79,7 @@ from .price_spike import (
     async_stop_orphaned_session,
     price_spike_store,
 )
-from .sigen_api import SigenSmartLoadClient, SigenAcChargerClient
+from .sigen_api import SigenSmartLoadClient, SigenAcChargerClient, SigenStationClient
 from .update_check import async_sync_update_check
 
 _LOGGER = logging.getLogger(__name__)
@@ -91,6 +93,10 @@ AC_CHARGER_STORAGE_VERSION = 1
 # owns the station-wide Energy Profile select + refresh button (see
 # _claim_station_profile).
 STATION_PROFILE_OWNERS = f"{DOMAIN}_station_profile_owners"
+# hass.data key: entry IDs being removed. HA still lists an entry while its
+# removal clean-up runs, so a Station only entry being removed is skipped
+# here when the other entries on its station check whether to take over.
+REMOVED_ENTRIES = f"{DOMAIN}_removed_entries"
 
 # Refresh this long after Instant Manual Control's end time, so its sensors
 # show it ended without waiting for the next regular poll. The small delay
@@ -150,7 +156,8 @@ def _ensure_default_log_level() -> None:
             logger.setLevel(logging.INFO)
 
 
-async def _async_update_station_profile(hass: HomeAssistant, client, profile_refresh_seconds: float) -> None:
+async def _async_update_station_profile(hass: HomeAssistant, client, profile_refresh_seconds: float,
+                                        read_current_profile: bool = True) -> None:
     """Read the station's current Energy Profile, and periodically re-fetch
     the full list of selectable profiles/modes too.
 
@@ -161,7 +168,8 @@ async def _async_update_station_profile(hass: HomeAssistant, client, profile_ref
     created via the mySigen app/web portal - infrequent by default
     (profile_refresh_seconds, default 30 days) since the list rarely changes.
     """
-    await hass.async_add_executor_job(client.fetch_current_profile)
+    if read_current_profile:
+        await hass.async_add_executor_job(client.fetch_current_profile)
     await hass.async_add_executor_job(client.fetch_manual_control)
     await hass.async_add_executor_job(client.fetch_grid_status)
 
@@ -181,9 +189,24 @@ def _claim_station_profile(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     profile. The first entry set up claims it; a plain reload keeps its
     claim. The claim only moves when the owner is removed or disabled (see
     _release_station_profile), or if the owner no longer exists.
+
+    A "Station only" entry always owns its station, whatever order the
+    entries are set up in, and a load or charger on the same station never
+    takes it from one that isn't disabled.
     """
     owners = hass.data.setdefault(STATION_PROFILE_OWNERS, {})
     station_id = str(entry.data[CONF_STATION_ID])
+    if _get_device_kind(entry) == DEVICE_KIND_STATION:
+        owners[station_id] = entry.entry_id
+        return True
+    if any(
+        _get_device_kind(other) == DEVICE_KIND_STATION
+        and other.disabled_by is None
+        and other.entry_id not in hass.data.get(REMOVED_ENTRIES, ())
+        and str(other.data.get(CONF_STATION_ID)) == station_id
+        for other in hass.config_entries.async_entries(DOMAIN)
+    ):
+        return False
     owner_id = owners.get(station_id)
     if owner_id and owner_id != entry.entry_id:
         owner = hass.config_entries.async_get_entry(owner_id)
@@ -191,6 +214,23 @@ def _claim_station_profile(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             return False
     owners[station_id] = entry.entry_id
     return True
+
+
+async def _async_take_station_back(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    """Claim the station for a "Station only" entry. If a load or charger
+    took it over while this entry was disabled, reload that one first, so
+    it drops the station's entities before this entry creates them."""
+    owners = hass.data.setdefault(STATION_PROFILE_OWNERS, {})
+    previous_id = owners.get(str(entry.data[CONF_STATION_ID]))
+    _claim_station_profile(hass, entry)
+    if previous_id and previous_id != entry.entry_id:
+        previous = hass.config_entries.async_get_entry(previous_id)
+        if previous is not None and previous.state is ConfigEntryState.LOADED:
+            _LOGGER.info(
+                "Sigenergy Cloud Control: station %s features move back to '%s' from '%s'",
+                entry.data[CONF_STATION_ID], entry.title, previous.title,
+            )
+            await hass.config_entries.async_reload(previous_id)
 
 
 def _release_station_profile(hass: HomeAssistant, entry: ConfigEntry) -> None:
@@ -428,6 +468,36 @@ class SigenAcChargerCoordinator(_StationCoordinatorMixin, DataUpdateCoordinator)
         }
 
 
+class SigenStationCoordinator(_StationCoordinatorMixin, DataUpdateCoordinator):
+    """Polls the station-wide features of a "Station only" entry, which
+    always owns its station."""
+
+    owns_station_profile = True
+
+    def __init__(self, hass: HomeAssistant, client: SigenStationClient, name: str,
+                 update_interval: timedelta, profile_refresh_seconds: float):
+        super().__init__(hass, _LOGGER, name=f"sigen_station_{name}", update_interval=update_interval)
+        self.client = client
+        self.profile_refresh_seconds = profile_refresh_seconds
+
+    async def _async_update_data(self):
+        # The status read is the current Energy Profile, so it isn't read twice.
+        ok = await self.hass.async_add_executor_job(self.client.refresh)
+        if not ok:
+            self._raise_if_auth_failed()
+            raise UpdateFailed("Could not read the station's Energy Profile from Sigen cloud")
+        await _async_update_station_profile(
+            self.hass, self.client, self.profile_refresh_seconds, read_current_profile=False
+        )
+        self._schedule_manual_end_refresh()
+        return {
+            "energy_mode": self.client.current_energy_mode,
+            "energy_profile_id": self.client.current_profile_id,
+            **self._manual_control_data(),
+            **self._grid_data(),
+        }
+
+
 def _get_device_kind(entry: ConfigEntry) -> str:
     """Entries created before AC charger support have no device_kind stored -
     they are always Smart Port loads."""
@@ -435,8 +505,11 @@ def _get_device_kind(entry: ConfigEntry) -> str:
 
 
 def _get_platforms(entry: ConfigEntry) -> list:
-    if _get_device_kind(entry) == DEVICE_KIND_AC_CHARGER:
+    kind = _get_device_kind(entry)
+    if kind == DEVICE_KIND_AC_CHARGER:
         return PLATFORMS_AC_CHARGER
+    if kind == DEVICE_KIND_STATION:
+        return PLATFORMS_STATION
     return PLATFORMS_SMART_PORT
 
 
@@ -605,8 +678,19 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         )
 
     is_ac_charger = _get_device_kind(entry) == DEVICE_KIND_AC_CHARGER
+    is_station = _get_device_kind(entry) == DEVICE_KIND_STATION
 
-    if is_ac_charger:
+    if is_station:
+        client = SigenStationClient(
+            data[CONF_USERNAME],
+            data[CONF_PASSWORD],
+            data[CONF_STATION_ID],
+            _get_base_url(entry),
+            data[CONF_AUTH_HEADER],
+            data[CONF_USER_DEVICE_ID],
+            on_token_change=_persist_token,
+        )
+    elif is_ac_charger:
         client = SigenAcChargerClient(
             data[CONF_USERNAME],
             data[CONF_PASSWORD],
@@ -640,6 +724,31 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         # refresh token the setup check ended with. From then on the token
         # file holds the latest one.
         client.restore_cached_token(None, None, data[CONF_REFRESH_TOKEN])
+
+    if is_station:
+        await _async_take_station_back(hass, entry)
+        station_coordinator = SigenStationCoordinator(
+            hass,
+            client,
+            entry.unique_id or entry.entry_id,
+            _get_scan_interval(entry),
+            _get_profile_refresh_seconds(entry),
+        )
+        # No hand-over if this fails: the loads and chargers on the station
+        # wouldn't take it while this entry exists, and HA retries it.
+        await station_coordinator.async_config_entry_first_refresh()
+        hass.data.setdefault(DOMAIN, {})[entry.entry_id] = station_coordinator
+        await _async_setup_manual_control(hass, entry, station_coordinator)
+        await _async_setup_price_spike(hass, entry, station_coordinator)
+        _setup_off_grid_control(hass, entry, station_coordinator)
+        had_spike_device = _has_spike_device(hass, entry)
+        await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS_STATION)
+        if station_coordinator.price_spike:
+            _copy_station_area(hass, entry, had_spike_device)
+            station_coordinator.price_spike.async_start()
+        entry.async_on_unload(entry.add_update_listener(_async_update_listener))
+        await async_sync_update_check(hass)
+        return True
 
     if is_ac_charger:
         ac_store = _ac_charger_store(hass, entry)
@@ -770,6 +879,7 @@ async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
     """Clean up the persisted token file when the integration is fully removed
     (not just unloaded/reloaded)."""
     await token_store(hass, entry.entry_id).async_remove()
+    hass.data.setdefault(REMOVED_ENTRIES, set()).add(entry.entry_id)
     _release_station_profile(hass, entry)
     if _get_device_kind(entry) == DEVICE_KIND_AC_CHARGER:
         await _ac_charger_store(hass, entry).async_remove()

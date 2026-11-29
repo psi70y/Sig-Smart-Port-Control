@@ -11,11 +11,18 @@ DOMAIN = "sigen_smartport"
 CONF_DEVICE_KIND = "device_kind"
 DEVICE_KIND_SMART_PORT = "smart_port"
 DEVICE_KIND_AC_CHARGER = "ac_charger"
+# Station-wide features only (Energy Profile, Instant Manual Control, Price
+# Spike Export, Off-Grid Control), for setups with no Smart Port load or AC
+# charger. When present, it always owns its station's features.
+DEVICE_KIND_STATION = "station"
 
 PLATFORMS_SMART_PORT = [
     Platform.SWITCH, Platform.SELECT, Platform.BUTTON, Platform.SENSOR, Platform.NUMBER, Platform.BINARY_SENSOR,
 ]
 PLATFORMS_AC_CHARGER = [
+    Platform.SENSOR, Platform.SELECT, Platform.SWITCH, Platform.NUMBER, Platform.BUTTON, Platform.BINARY_SENSOR,
+]
+PLATFORMS_STATION = [
     Platform.SENSOR, Platform.SELECT, Platform.SWITCH, Platform.NUMBER, Platform.BUTTON, Platform.BINARY_SENSOR,
 ]
 

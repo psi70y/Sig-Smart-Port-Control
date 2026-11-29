@@ -5,7 +5,8 @@
         "title": "Add a Sigenergy device",
         "menu_options": {
           "smart_port": "Smart Port Load",
-          "ac_charger": "AC EV Charger"
+          "ac_charger": "AC EV Charger",
+          "station": "Station only (no Smart Port load or AC charger)"
         }
       },
       "smart_port": {
@@ -84,6 +85,33 @@
           "name": "Leave blank to call it \"Sigen AC Charger\"."
         }
       },
+      "station": {
+        "title": "Connect your Sigen Station",
+        "description": "For a system with no Smart Port load or AC charger: adds the station's Energy Profile, Instant Manual Control, Price Spike Export and Off-Grid Control. If you have a load or charger, add that instead, as it includes all of these. Enter your mySigen email and password and pick your region. The station is found automatically. If the password login ever stops working, use a refresh token instead (see [Capturing a refresh token](https://github.com/psi70y/Sig-Smart-Port-Control#capturing-a-refresh-token)).",
+        "data": {
+          "username": "Username (email)",
+          "password": "Password",
+          "refresh_token": "Refresh token (optional fallback)",
+          "station_id": "Station ID (optional)",
+          "region": "Region",
+          "scan_interval": "Poll interval (seconds)"
+        },
+        "data_description": {
+          "password": "Your mySigen password, as you type it in the app. It's stored in Home Assistant in the encoded form mySigen expects, which can be decoded, so keep your HA backups private.",
+          "refresh_token": "Optional fallback, only needed if the password login stops working. The refresh_token value from the response to the web app's login request; copy it into HA, then close that browser window without logging out.",
+          "station_id": "Leave blank to look it up after logging in. Fill it in only if your account has more than one station."
+        }
+      },
+      "station_advanced": {
+        "title": "Advanced settings",
+        "description": "The API base URL below is only used if Region is set to Custom - otherwise it's set automatically from your region. Only change the other defaults if you know you need to.",
+        "data": {
+          "base_url": "API base URL (only used if Region = Custom)",
+          "auth_header": "Auth header",
+          "user_device_id": "Device ID",
+          "profile_refresh_days": "Refresh full Energy Profile list every (days)"
+        }
+      },
       "reauth_confirm": {
         "title": "Sign in to mySigen again",
         "description": "Sigenergy rejected the saved login for {name}, for example because the password was changed. Enter your mySigen email and password to reconnect it. Its settings, entities and automations are kept.",
@@ -103,13 +131,15 @@
       "station_not_found": "Logged in, but couldn't look up your station. Enter the station ID by hand (see the README for where to find it).",
       "cannot_read_device": "Logged in, but couldn't read this device. Check the load path or the charger's serial number.",
       "invalid_auth": "Sigenergy rejected this email and password. Check them in the mySigen app.",
-      "wrong_account": "Logged in, but this account can't read this device. Use the mySigen account the device was set up with."
+      "wrong_account": "Logged in, but this account can't read this device. Use the mySigen account the device was set up with.",
+      "station_read_failed": "Logged in, but couldn't read the station's Energy Profile. Check the station ID and region."
     },
     "abort": {
       "already_configured": "This device is already set up.",
       "all_loads_configured": "All the Smart Port loads on this station are already set up.",
       "reauth_successful": "Signed in again. The device is reconnecting.",
-      "reauth_entry_missing": "This device no longer exists, so there's nothing to sign in again for."
+      "reauth_entry_missing": "This device no longer exists, so there's nothing to sign in again for.",
+      "station_features_already_set_up": "A Smart Port load or AC charger on this station is already set up, and it already includes the station's features."
     }
   },
   "options": {

@@ -15,6 +15,7 @@ from .const import (
     CONF_CHARGER_SN,
     CONF_DEVICE_KIND,
     DEVICE_KIND_AC_CHARGER,
+    DEVICE_KIND_STATION,
     MODE_AUTO,
     MODE_MANUAL,
     AC_CHARGE_MODE_VALUES,
@@ -38,8 +39,12 @@ async def async_setup_entry(
     hass: HomeAssistant, entry: ConfigEntry, async_add_entities: AddEntitiesCallback
 ) -> None:
     coordinator = hass.data[DOMAIN][entry.entry_id]
-    if entry.data.get(CONF_DEVICE_KIND) == DEVICE_KIND_AC_CHARGER:
+    kind = entry.data.get(CONF_DEVICE_KIND)
+    if kind == DEVICE_KIND_AC_CHARGER:
         entities = [SigenAcChargerModeSelector(coordinator, entry)]
+    elif kind == DEVICE_KIND_STATION:
+        # Station only: just the station-wide entities below.
+        entities = []
     else:
         entities = [SigenSmartPortModeSelector(coordinator, entry)]
     if coordinator.owns_station_profile:
