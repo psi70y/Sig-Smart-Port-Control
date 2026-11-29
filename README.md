@@ -48,6 +48,7 @@ The official Sigenergy OpenAPI restricts or completely locks out remote control 
 - **Refresh Energy Profiles button**: manually re-fetch the profile/mode option list on demand — useful right after creating a new custom profile in the mySigen app.
 - **Configurable poll interval**: how often HA checks the cloud for real state, adjustable per device.
 - **Configurable Energy Profile list refresh**: how often the full list of selectable profiles/modes is automatically re-checked in the background (default 30 days) — a safety net alongside the manual button.
+- **Station only** (optional): no Smart Port load or AC charger? Add just the station, and get the Energy Profile, Instant Manual Control, Price Spike Export and Off-Grid Control — see [Station only](#station-only).
 - **AC EV Charger** (optional): status, current and energy sensors, plus Charging Mode, Battery Boost and Grid Charging controls — see [AC EV Charger](#ac-ev-charger).
 - **Automatic, restart-safe token management**: tokens (and refresh tokens) persist to disk and renew gently via a refresh grant, entirely behind the scenes — no re-authentication prompts in normal use, and no forced logouts of the mySigen app/web portal.
 
@@ -74,7 +75,7 @@ Copy the `custom_components/sigen_smartport/` folder from this repo into your HA
 
 Once installed, **all setup happens in the UI** — there's no `configuration.yaml` editing.
 
-1. Go to **Settings → Devices & Services → Add Integration**, search for **"Sigenergy Cloud Control"**, and pick the device type: **Smart Port Load** or **AC EV Charger** (the charger steps are described in [AC EV Charger](#ac-ev-charger))
+1. Go to **Settings → Devices & Services → Add Integration**, search for **"Sigenergy Cloud Control"**, and pick the device type: **Smart Port Load**, **AC EV Charger** (the charger steps are described in [AC EV Charger](#ac-ev-charger)) or **Station only** (see [Station only](#station-only))
 2. For a Smart Port Load you'll be asked for:
    - **Username** — your mySigen account email
    - **Password** — your normal mySigen password
@@ -89,6 +90,14 @@ Once installed, **all setup happens in the UI** — there's no `configuration.ya
 **About your password.** mySigen doesn't send the password as typed: its apps encode it in a fixed way first. The integration does the same and stores only the encoded form. That form can be decoded, so treat your Home Assistant backups as private. If you'd rather not store your own password, share your system in the mySigen app with a second account (**View and Edit** access) and use that one.
 
 The poll interval and Energy Profile refresh interval can both be changed later at any time via **Settings → Devices & Services → Sigenergy Cloud Control → Configure → Connection settings**, without needing to remove and re-add the device. On the entry that owns the station's Energy Profile, Configure also has a **Price Spike Export** page.
+
+### Station only
+
+From version 3.1.0. If your system has no Smart Port load and no AC charger, choose **Station only** when adding the integration. It asks for the same login and Advanced settings as a Smart Port load, finds your station, and creates the **Sigen Station** device with the station's features: the Energy Profile selector and refresh button, Instant Manual Control, and (turned on under **Configure**) Price Spike Export and Off-Grid Control.
+
+- If you already have a Smart Port load or AC charger set up on the station, you don't need this: it already includes these features, and setup stops and says so.
+- If you add a Station only entry first and a load or charger later, the Station only entry keeps the station's features, and the load or charger just adds its own entities.
+- Removing or disabling the Station only entry hands the station's features to a load or charger on the same station, if you have one.
 
 ### New-version notifications
 
